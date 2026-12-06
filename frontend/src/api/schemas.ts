@@ -1276,3 +1276,31 @@ export const unifiedConfusionMatricesSchema = z.object({
     }
   }
 });
+
+export const predictionSchema = z.object({
+  ticker: text,
+  as_of_date: isoDate,
+  data_provider: text.nullable().optional(),
+  model: text,
+  prediction: z.object({
+    target: text,
+    predicted_direction: z.enum(["up", "down"]),
+    predicted_class: z.union([z.literal(0), z.literal(1)]),
+    confidence: probability,
+    class_probabilities: z.object({
+      down: probability,
+      up: nullableProbability,
+    }),
+  }),
+  explanation: z.object({
+    method: text,
+    top_factors: z.array(
+      z.object({
+        feature: text,
+        importance: nonNegativeFinite,
+        latest_value: nullableFinite,
+      }),
+    ).max(20),
+  }),
+  disclaimer: text,
+});

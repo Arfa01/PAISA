@@ -102,6 +102,7 @@ def test_api_can_read_generated_outputs(tmp_path, monkeypatch):
     pred = client.get("/predict/OGDC")
     assert pred.status_code == 200
     assert pred.json()["prediction"]["predicted_direction"] in {"up", "down"}
+    assert pred.json()["data_provider"] == "sample"
 
 
 def test_health_openapi_and_error_response_do_not_expose_paths(

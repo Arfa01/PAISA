@@ -15,6 +15,7 @@ import { ExperimentView } from "./components/ExperimentView";
 import { HistoricalView } from "./components/HistoricalView";
 import { ModelComparisonView } from "./components/ModelComparisonView";
 import { OverviewView } from "./components/OverviewView";
+import { PredictView } from "./components/PredictView";
 import { PortfolioComparisonView } from "./components/PortfolioComparisonView";
 import { ProvenanceView } from "./components/ProvenanceView";
 import { UnifiedComparisonView } from "./components/UnifiedComparisonView";
@@ -23,6 +24,7 @@ const DEFAULT_DISCLAIMER = "Academic simulation; not financial advice.";
 
 type ViewId =
   | "overview"
+  | "predict"
   | "unified"
   | "history"
   | "models"
@@ -32,12 +34,13 @@ type ViewId =
 
 const NAVIGATION: Array<{ id: ViewId; label: string; short: string }> = [
   { id: "overview", label: "Overview", short: "01" },
-  { id: "unified", label: "Unified comparison", short: "02" },
-  { id: "history", label: "Historical OGDC", short: "03" },
-  { id: "models", label: "Model comparison", short: "04" },
-  { id: "portfolios", label: "Portfolio comparison", short: "05" },
-  { id: "experiment", label: "Experiment detail", short: "06" },
-  { id: "provenance", label: "Data & limitations", short: "07" },
+  { id: "predict", label: "Prediction", short: "02" },
+  { id: "unified", label: "Unified comparison", short: "03" },
+  { id: "history", label: "Historical OGDC", short: "04" },
+  { id: "models", label: "Model comparison", short: "05" },
+  { id: "portfolios", label: "Portfolio comparison", short: "06" },
+  { id: "experiment", label: "Experiment detail", short: "07" },
+  { id: "provenance", label: "Data & limitations", short: "08" },
 ];
 
 interface AppProps {
@@ -187,6 +190,9 @@ export function App({ client = defaultApiClient }: AppProps) {
     if (activeView === "unified") {
       return <UnifiedComparisonView client={client} />;
     }
+    if (activeView === "predict") {
+      return <PredictView client={client} />;
+    }
     if (runs.loading) {
       return <LoadingPanel label="Loading completed PAISA runs…" />;
     }
@@ -326,7 +332,7 @@ export function App({ client = defaultApiClient }: AppProps) {
                 className={`nav-item${activeView === item.id ? " active" : ""}`}
                 aria-current={activeView === item.id ? "page" : undefined}
                 onClick={() => setActiveView(item.id)}
-                disabled={item.id !== "unified" && !visibleCore}
+                disabled={item.id !== "unified" && item.id !== "predict" && !visibleCore}
               >
                 <span>{item.short}</span>
                 {item.label}

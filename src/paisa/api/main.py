@@ -199,9 +199,16 @@ def predict(ticker: str) -> dict[str, Any]:
         if item["feature"] in latest.index
     ]
 
+    data_provider = None
+    metadata_path = _path("metadata")
+    if metadata_path.exists():
+        provider = json.loads(metadata_path.read_text(encoding="utf-8")).get("provider")
+        data_provider = provider if isinstance(provider, str) else None
+
     return {
         "ticker": ticker.upper(),
         "as_of_date": str(latest["date"]),
+        "data_provider": data_provider,
         "model": "baseline_random_forest",
         "prediction": {
             "target": "next_trading_day_direction",

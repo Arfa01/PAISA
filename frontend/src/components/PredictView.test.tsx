@@ -3,8 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { ApiError, type PaisaApiClient } from "../api/client";
-import { predictionSchema } from "../api/schemas";
-import type { PredictionResponse } from "../api/types";
+import { newsSchema, predictionSchema } from "../api/schemas";
+import type { NewsResponse, PredictionResponse } from "../api/types";
 import { PredictView } from "./PredictView";
 
 function makePrediction(overrides: Partial<PredictionResponse> = {}): PredictionResponse {
@@ -32,8 +32,42 @@ function makePrediction(overrides: Partial<PredictionResponse> = {}): Prediction
   };
 }
 
-function makeClient(getPrediction: PaisaApiClient["getPrediction"]): PaisaApiClient {
-  return { getPrediction } as unknown as PaisaApiClient;
+function makeNews(overrides: Partial<NewsResponse> = {}): NewsResponse {
+  return {
+    ticker: "OGDC",
+    count: 2,
+    linked_count: 1,
+    sentiment_counts: { negative: 1, neutral: 0, positive: 0, unscored: 1 },
+    articles: [
+      {
+        article_id: "A1",
+        title: "OGDC reports new gas discovery",
+        source_name: "Dawn",
+        url: "https://example.com/a1",
+        published_at: "2026-12-01T05:00:00Z",
+        linked_to_ticker: true,
+        sentiment: { label: "negative", probability: 0.7, negative: 0.7, neutral: 0.2, positive: 0.1 },
+      },
+      {
+        article_id: "A2",
+        title: "Rupee steady against dollar",
+        source_name: "Dawn",
+        url: null,
+        published_at: null,
+        linked_to_ticker: false,
+        sentiment: null,
+      },
+    ],
+    note: "News sentiment is shown for context only. It is not yet an input to the prediction model.",
+    ...overrides,
+  };
+}
+
+function makeClient(
+  getPrediction: PaisaApiClient["getPrediction"],
+  getNews: PaisaApiClient["getNews"] = vi.fn().mockResolvedValue(makeNews({ count: 0, linked_count: 0, articles: [] })),
+): PaisaApiClient {
+  return { getPrediction, getNews } as unknown as PaisaApiClient;
 }
 
 describe("PredictView", () => {
@@ -75,7 +109,35 @@ describe("PredictView", () => {
     expect(screen.queryByTestId("predicted-direction")).not.toBeInTheDocument();
   });
 
-  it("accepts the real /predict response shape", () => {
+  it("shows recent news with sentiment and the not-a-model-input note", async () => {
+    const getNews = vi.fn().mockResolvedValue(makeNews());
+    render(<PredictView client={makeClient(vi.fn().mockResolvedValue(makePrediction()), getNews)} />);
+
+    const link = await screen.findByRole("link", { name: "OGDC reports new gas discovery" });
+    expect(link).toHaveAttribute("href", "https://example.com/a1");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getByText("Negative 70%")).toBeInTheDocument();
+    expect(screen.getByText("Rupee steady against dollar")).toBeInTheDocument();
+    expect(screen.getByText(/not yet an input to the prediction model/)).toBeInTheDocument();
+    expect(getNews).toHaveBeenCalledWith("OGDC", 15, expect.any(AbortSignal));
+  });
+
+  it("keeps the prediction visible when news fails", async () => {
+    const getNews = vi.fn().mockRejectedValue(new ApiError("The requested PAISA result was not found.", "http", 404));
+    render(<PredictView client={makeClient(vi.fn().mockResolvedValue(makePrediction()), getNews)} />);
+
+    expect(await screen.findByText(/News is unavailable/)).toBeInTheDocument();
+    expect(screen.getByTestId("predicted-direction")).toHaveTextContent("Up");
+  });
+
+  it("accepts the real /predict and /news response shapes", () => {
+    expect(newsSchema.safeParse(makeNews()).success).toBe(true);
+    expect(
+      newsSchema.safeParse({
+        ...makeNews(),
+        articles: makeNews().articles.map((article) => ({ ...article, url: "not a url" })),
+      }).success,
+    ).toBe(false);
     expect(predictionSchema.safeParse(makePrediction()).success).toBe(true);
     expect(
       predictionSchema.safeParse({ ...makePrediction(), as_of_date: "15/09/2026" }).success,

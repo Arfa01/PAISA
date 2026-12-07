@@ -806,3 +806,30 @@ export interface PredictionResponse {
   };
   disclaimer: string;
 }
+
+export type SentimentLabel = "negative" | "neutral" | "positive";
+
+export interface NewsArticle {
+  article_id: string;
+  title: string;
+  source_name: string;
+  url: string | null;
+  published_at: string | null;
+  linked_to_ticker: boolean;
+  sentiment: {
+    label: SentimentLabel;
+    probability: number;
+    negative: number;
+    neutral: number;
+    positive: number;
+  } | null;
+}
+
+export interface NewsResponse {
+  ticker: string;
+  count: number;
+  linked_count: number;
+  sentiment_counts: Record<SentimentLabel | "unscored", number>;
+  articles: NewsArticle[];
+  note: string;
+}

@@ -1379,3 +1379,15 @@ tbody tr:hover { background: #fbfcf8; }
   .disclaimer-bar { justify-content: flex-start; min-height: 64px; }
   .disclaimer-bar strong { display: none; }
 }
+
+/* Recent news panel (Prediction view) */
+.news-summary { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 12px; color: var(--ink-600); font-size: 0.9rem; }
+.news-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.news-item { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--ink-200); border-radius: var(--radius-md); background: var(--white); }
+.news-item a { color: var(--ink-900); font-weight: 600; text-decoration: none; }
+.news-item a:hover, .news-item a:focus-visible { text-decoration: underline; }
+.news-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--ink-500); font-size: 0.8rem; }
+.sentiment-tag { justify-self: start; display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: var(--ink-100); color: var(--ink-700); }
+.sentiment-positive { background: #e3f4dc; color: #2f6b16; }
+.sentiment-neutral { background: var(--ink-100); color: var(--ink-700); }
+.sentiment-negative { background: #f6e1e1; color: #8a3434; }

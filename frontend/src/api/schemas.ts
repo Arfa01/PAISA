@@ -1304,3 +1304,37 @@ export const predictionSchema = z.object({
   }),
   disclaimer: text,
 });
+
+const sentimentLabel = z.enum(["negative", "neutral", "positive"]);
+
+export const newsSchema = z.object({
+  ticker: text,
+  count: nonNegativeInteger,
+  linked_count: nonNegativeInteger,
+  sentiment_counts: z.object({
+    negative: nonNegativeInteger,
+    neutral: nonNegativeInteger,
+    positive: nonNegativeInteger,
+    unscored: nonNegativeInteger,
+  }),
+  articles: z.array(
+    z.object({
+      article_id: text,
+      title: text,
+      source_name: text,
+      url: z.string().url().nullable(),
+      published_at: text.nullable(),
+      linked_to_ticker: z.boolean(),
+      sentiment: z
+        .object({
+          label: sentimentLabel,
+          probability,
+          negative: probability,
+          neutral: probability,
+          positive: probability,
+        })
+        .nullable(),
+    }),
+  ).max(100),
+  note: text,
+});

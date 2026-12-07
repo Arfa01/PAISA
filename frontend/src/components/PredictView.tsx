@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { apiErrorMessage, type PaisaApiClient } from "../api/client";
 import type { PredictionResponse } from "../api/types";
 import { formatDate, formatNumber, formatPercent, humanize } from "../utils/format";
+import { NewsPanel } from "./NewsPanel";
 
 const DEFAULT_TICKER = "OGDC";
 const SYNTHETIC_PROVIDERS = new Set(["sample"]);
@@ -103,6 +104,8 @@ export function PredictView({ client }: PredictViewProps) {
       ) : state.data ? (
         <PredictionResult data={state.data} />
       ) : null}
+
+      <NewsPanel client={client} ticker={ticker} />
     </section>
   );
 }

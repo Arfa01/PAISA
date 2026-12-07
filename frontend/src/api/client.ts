@@ -10,6 +10,7 @@ import {
   historicalPricesSchema,
   leaderboardSchema,
   modelsSchema,
+  newsSchema,
   portfoliosSchema,
   predictionSchema,
   snapshotsSchema,
@@ -43,6 +44,7 @@ import type {
   HistoricalPricesResponse,
   LeaderboardResponse,
   ModelsResponse,
+  NewsResponse,
   PortfoliosResponse,
   PredictionResponse,
   SnapshotsResponse,
@@ -917,6 +919,18 @@ export class PaisaApiClient {
         "The PAISA API returned a prediction for a different ticker.",
         "malformed",
       );
+    }
+    return response;
+  }
+
+  async getNews(ticker: string, limit: number, signal?: AbortSignal): Promise<NewsResponse> {
+    const response = await this.request(
+      `/news/${encodeURIComponent(ticker)}?limit=${limit}`,
+      newsSchema,
+      signal,
+    );
+    if (response.ticker !== ticker.toUpperCase()) {
+      throw new ApiError("The PAISA API returned news for a different ticker.", "malformed");
     }
     return response;
   }

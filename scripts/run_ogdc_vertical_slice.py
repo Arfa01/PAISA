@@ -14,6 +14,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from paisa.experiments.experiment_config import DEFAULT_START, RANDOM_SEED  # noqa: E402
 from paisa.vertical_slice import (  # noqa: E402
+    DEFAULT_LIVE_PROVIDER,
+    LIVE_PRICE_PROVIDERS,
     ACADEMIC_DISCLAIMER,
     run_ogdc_vertical_slice,
 )
@@ -44,11 +46,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Immutable model-training output root.",
     )
     parser.add_argument(
+        "--live-provider",
+        choices=sorted(LIVE_PRICE_PROVIDERS),
+        default=DEFAULT_LIVE_PROVIDER,
+        help=(
+            "Real daily-price source tried first (default: "
+            f"{DEFAULT_LIVE_PROVIDER}). pypsx-api needs PYPSX_API_KEY_ID and "
+            "PYPSX_API_SECRET_KEY in the environment."
+        ),
+    )
+    parser.add_argument(
         "--cached-prices",
         default="data/processed/psx_prices.csv",
         help=(
             "Previously cleaned real PSX file considered only when the live "
-            "psx-dps request fails. Its directory must contain the matching "
+            "provider request fails. Its directory must contain the matching "
             "schema-1.0 pipeline_metadata.json whose prices_artifact binds the exact "
             "CSV checksum, provider, daily frequency, row count, and OGDC coverage. "
             "A verified legacy bundle must also contain its checksum-bound "
@@ -74,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
             start=args.start,
             vertical_slice_run_id=args.run_id,
             random_state=args.random_state,
+            live_provider=args.live_provider,
         )
     except Exception as exc:
         failure = {

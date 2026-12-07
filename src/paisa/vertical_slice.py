@@ -744,7 +744,7 @@ def _resolve_prices(
     except Exception:
         fallback_error = traceback.format_exc()
         raise LiveDataUnavailableError(
-            "Live PSX DPS acquisition failed and no validated real cached price "
+            "Live price acquisition failed and no validated real cached price "
             "file is available.\n\nLIVE ACQUISITION ERROR:\n"
             f"{live_error}\nCACHED FALLBACK ERROR:\n{fallback_error}"
         ) from None

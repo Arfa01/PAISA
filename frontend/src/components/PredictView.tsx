@@ -199,7 +199,12 @@ function PredictionResult({ data }: { data: PredictionResponse }) {
                 <tr key={factor.feature}>
                   <th scope="row">{factor.feature}</th>
                   <td>{formatPercent(factor.importance)}</td>
-                  <td>{formatNumber(factor.latest_value)}</td>
+                  <td>
+                    {formatNumber(
+                      factor.latest_value,
+                      factor.latest_value !== null && Math.abs(factor.latest_value) < 1 ? 4 : 2,
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

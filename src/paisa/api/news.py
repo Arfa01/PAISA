@@ -25,13 +25,14 @@ NEWS_NOTE = (
 
 _QUERY = """
 WITH latest_sentiment AS (
-    SELECT article_id, predicted_label, predicted_probability,
-           negative_probability, neutral_probability, positive_probability,
+    SELECT o.article_id, o.predicted_label, o.predicted_probability,
+           o.negative_probability, o.neutral_probability, o.positive_probability,
            ROW_NUMBER() OVER (
-               PARTITION BY article_id ORDER BY inference_timestamp DESC
+               PARTITION BY o.article_id ORDER BY o.inference_timestamp DESC
            ) AS rn
-    FROM article_sentiment_outputs
-    WHERE error_code IS NULL
+    FROM article_sentiment_outputs o
+    JOIN sentiment_inference_runs r ON r.run_id = o.inference_run_id
+    WHERE o.error_code IS NULL AND r.status = 'PASS'
 ),
 linked AS (
     SELECT DISTINCT canonical_article_id AS article_id

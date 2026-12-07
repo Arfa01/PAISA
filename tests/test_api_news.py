@@ -16,8 +16,10 @@ CREATE TABLE article_company_links (canonical_article_id TEXT, ticker TEXT);
 CREATE TABLE article_sentiment_outputs (
     article_id TEXT, predicted_label TEXT, predicted_probability REAL,
     negative_probability REAL, neutral_probability REAL,
-    positive_probability REAL, inference_timestamp TEXT, error_code TEXT
+    positive_probability REAL, inference_timestamp TEXT, error_code TEXT,
+    inference_run_id TEXT
 );
+CREATE TABLE sentiment_inference_runs (run_id TEXT PRIMARY KEY, status TEXT);
 """
 
 
@@ -37,11 +39,16 @@ def _make_db(path):
         )
         db.execute("INSERT INTO article_company_links VALUES ('A1', 'OGDC')")
         db.executemany(
-            "INSERT INTO article_sentiment_outputs VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO article_sentiment_outputs VALUES (?,?,?,?,?,?,?,?,?)",
             [
-                ("A1", "negative", 0.6, 0.6, 0.3, 0.1, "2026-12-01T06:00:00Z", None),
-                ("A1", "positive", 0.8, 0.1, 0.1, 0.8, "2026-12-02T06:00:00Z", None),
+                ("A1", "negative", 0.6, 0.6, 0.3, 0.1, "2026-12-01T06:00:00Z", None, "S1"),
+                ("A1", "positive", 0.8, 0.1, 0.1, 0.8, "2026-12-02T06:00:00Z", None, "S1"),
+                ("A2", "neutral", 0.9, 0.05, 0.9, 0.05, "2026-12-03T06:00:00Z", None, "S2"),
             ],
+        )
+        db.executemany(
+            "INSERT INTO sentiment_inference_runs VALUES (?,?)",
+            [("S1", "PASS"), ("S2", "FAIL")],
         )
 
 

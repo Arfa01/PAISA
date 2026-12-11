@@ -14,7 +14,7 @@ from paisa.pipeline import run_v0_pipeline
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run PAISA v0 PSX data pipeline.")
-    parser.add_argument("--provider", default="psx-dps", choices=["psx-dps", "pypsx", "sample", "manual-csv"], help="Data source adapter.")
+    parser.add_argument("--provider", default="pypsx-api", choices=["pypsx-api", "psx-dps", "pypsx", "sample", "manual-csv"], help="Data source adapter.")
     parser.add_argument("--symbols", nargs="+", default=["OGDC", "HBL", "MCB"], help="PSX tickers, e.g. OGDC HBL MCB")
     parser.add_argument("--start", default="2021-01-01", help="Start date YYYY-MM-DD")
     parser.add_argument("--end", default=None, help="End date YYYY-MM-DD; omit for today/provider max")

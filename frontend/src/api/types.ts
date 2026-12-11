@@ -781,3 +781,55 @@ export interface UnifiedComparisonData {
   commonDateContract: UnifiedCommonDateResponse;
   confusionMatrices: UnifiedConfusionMatricesResponse;
 }
+
+export interface PredictionFactor {
+  feature: string;
+  importance: number;
+  latest_value: number | null;
+}
+
+export interface PredictionResponse {
+  ticker: string;
+  as_of_date: string;
+  data_provider?: string | null;
+  model: string;
+  prediction: {
+    target: string;
+    predicted_direction: "up" | "down";
+    predicted_class: 0 | 1;
+    confidence: number;
+    class_probabilities: { down: number; up: number | null };
+  };
+  explanation: {
+    method: string;
+    top_factors: PredictionFactor[];
+  };
+  disclaimer: string;
+}
+
+export type SentimentLabel = "negative" | "neutral" | "positive";
+
+export interface NewsArticle {
+  article_id: string;
+  title: string;
+  source_name: string;
+  url: string | null;
+  published_at: string | null;
+  linked_to_ticker: boolean;
+  sentiment: {
+    label: SentimentLabel;
+    probability: number;
+    negative: number;
+    neutral: number;
+    positive: number;
+  } | null;
+}
+
+export interface NewsResponse {
+  ticker: string;
+  count: number;
+  linked_count: number;
+  sentiment_counts: Record<SentimentLabel | "unscored", number>;
+  articles: NewsArticle[];
+  note: string;
+}

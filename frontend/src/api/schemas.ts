@@ -1276,3 +1276,65 @@ export const unifiedConfusionMatricesSchema = z.object({
     }
   }
 });
+
+export const predictionSchema = z.object({
+  ticker: text,
+  as_of_date: isoDate,
+  data_provider: text.nullable().optional(),
+  model: text,
+  prediction: z.object({
+    target: text,
+    predicted_direction: z.enum(["up", "down"]),
+    predicted_class: z.union([z.literal(0), z.literal(1)]),
+    confidence: probability,
+    class_probabilities: z.object({
+      down: probability,
+      up: nullableProbability,
+    }),
+  }),
+  explanation: z.object({
+    method: text,
+    top_factors: z.array(
+      z.object({
+        feature: text,
+        importance: nonNegativeFinite,
+        latest_value: nullableFinite,
+      }),
+    ).max(20),
+  }),
+  disclaimer: text,
+});
+
+const sentimentLabel = z.enum(["negative", "neutral", "positive"]);
+
+export const newsSchema = z.object({
+  ticker: text,
+  count: nonNegativeInteger,
+  linked_count: nonNegativeInteger,
+  sentiment_counts: z.object({
+    negative: nonNegativeInteger,
+    neutral: nonNegativeInteger,
+    positive: nonNegativeInteger,
+    unscored: nonNegativeInteger,
+  }),
+  articles: z.array(
+    z.object({
+      article_id: text,
+      title: text,
+      source_name: text,
+      url: z.string().url().nullable(),
+      published_at: text.nullable(),
+      linked_to_ticker: z.boolean(),
+      sentiment: z
+        .object({
+          label: sentimentLabel,
+          probability,
+          negative: probability,
+          neutral: probability,
+          positive: probability,
+        })
+        .nullable(),
+    }),
+  ).max(100),
+  note: text,
+});

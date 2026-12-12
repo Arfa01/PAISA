@@ -23,7 +23,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import unquote, urlsplit
 
 from paisa.api.classification_metrics import validate_confusion_derived_metrics
@@ -32,8 +32,6 @@ from paisa.experiments.artifacts import (
     validate_training_run_artifacts,
 )
 from paisa.experiments.unified_authority import (
-    AUTHORITATIVE_COMPARISON_MANIFESTS,
-    AUTHORITATIVE_SOURCE_ROOTS,
     expected_evidence_bindings,
 )
 
@@ -1069,10 +1067,12 @@ def _parse_unified_inventory(
 
 def _frozen_unified_source_authority(
     configured: Mapping[str, Mapping[str, str]] | None,
-) -> Mapping[str, Mapping[str, str]]:
-    raw_authority: object = (
-        AUTHORITATIVE_SOURCE_ROOTS if configured is None else configured
-    )
+) -> Mapping[str, Mapping[str, str]] | None:
+    """Freeze an explicit source allowlist; ``None`` means derive per pack."""
+
+    if configured is None:
+        return None
+    raw_authority: object = configured
     if not isinstance(raw_authority, Mapping):
         raise ArtifactIntegrityError(
             "Unified comparison source authority is malformed"
@@ -1120,12 +1120,12 @@ def _frozen_unified_source_authority(
 
 def _frozen_unified_manifest_authority(
     configured: Mapping[str, str] | None,
-) -> Mapping[str, str]:
-    raw_authority: object = (
-        AUTHORITATIVE_COMPARISON_MANIFESTS
-        if configured is None
-        else configured
-    )
+) -> Mapping[str, str] | None:
+    """Freeze an explicit manifest allowlist; ``None`` accepts any verified pack."""
+
+    if configured is None:
+        return None
+    raw_authority: object = configured
     if not isinstance(raw_authority, Mapping):
         raise ArtifactIntegrityError(
             "Unified comparison manifest authority is malformed"
@@ -3328,8 +3328,44 @@ class ArtifactRepository:
                 f"Unified comparison run '{comparison_id}' has an unsafe directory"
             ) from exc
 
-    def _unified_source_authority(self) -> Mapping[str, Mapping[str, str]]:
-        return self._comparison_source_authority
+    def _unified_source_authority(
+        self, source_rows: Sequence[Any]
+    ) -> Mapping[str, Mapping[str, str]]:
+        """Return the configured allowlist, or the pack's own source identities.
+
+        Derived identities are still checked against the checksum-bound copied
+        manifests, the vertical-slice certificate and every evidence binding.
+        """
+
+        if self._comparison_source_authority is not None:
+            return self._comparison_source_authority
+        derived: dict[str, Mapping[str, str]] = {}
+        for index, raw_source in enumerate(source_rows):
+            source = _require_mapping(raw_source, field=f"sources[{index}]")
+            role = _require_string(source.get("role"), field=f"sources[{index}].role")
+            if role not in {"baseline_training", "baseline_vertical_slice", "lstm"} or (
+                role in derived
+            ):
+                raise ValueError("source_roots.json has an invalid source role")
+            run_id = _validate_identifier(
+                _require_string(source.get("run_id"), field=f"sources[{index}].run_id"),
+                field=f"sources[{index}].run_id",
+            )
+            manifest_digest = _sha256_string(
+                source.get("integrity_root_sha256"),
+                field=f"sources[{index}].integrity_root_sha256",
+            )
+            assert manifest_digest is not None
+            identity = {"run_id": run_id, "manifest_sha256": manifest_digest}
+            if role == "baseline_vertical_slice":
+                certificate_digest = _sha256_string(
+                    source.get("integrity_root_pack_sha256"),
+                    field=f"sources[{index}].integrity_root_pack_sha256",
+                )
+                assert certificate_digest is not None
+                identity["portable_certificate_sha256"] = certificate_digest
+            derived[role] = MappingProxyType(identity)
+        return MappingProxyType(derived)
 
     @staticmethod
     def _unified_source_inventory(
@@ -4346,13 +4382,16 @@ class ArtifactRepository:
                     label="unified comparison manifest",
                     max_bytes=_UNIFIED_MAX_PAYLOAD_BYTES,
                 )
+                manifest_allowlist = self._comparison_manifest_authority
                 expected_manifest_digest = (
-                    self._comparison_manifest_authority.get(safe_id)
+                    manifest_allowlist.get(safe_id)
+                    if manifest_allowlist is not None
+                    else None
                 )
                 observed_manifest_digest = hashlib.sha256(
                     manifest_payload
                 ).hexdigest()
-                if (
+                if manifest_allowlist is not None and (
                     expected_manifest_digest is None
                     or observed_manifest_digest != expected_manifest_digest
                 ):
@@ -4689,7 +4728,7 @@ class ArtifactRepository:
                     ),
                     "lstm": "evidence/source_manifests/lstm_run_manifest.json",
                 }
-                source_authority = self._unified_source_authority()
+                source_authority = self._unified_source_authority(source_rows)
                 observed_roles: list[str] = []
                 sources_by_role: dict[str, dict[str, Any]] = {}
                 copied_manifests: dict[str, dict[str, Any]] = {}

@@ -2113,11 +2113,38 @@ def test_root_enumeration_oserror_fails_closed_without_leaking_details(
     assert "private root-enumeration detail" not in response.text
 
 
-def test_internally_consistent_non_authoritative_sources_are_rejected(
+def test_comparison_is_served_without_allowlists_when_pack_verifies(
     comparison_pack: tuple[Path, Path], tmp_path: Path
 ) -> None:
     comparison_root, _run_directory = comparison_pack
-    settings = _settings(tmp_path, comparison_root, authorize_fixture=False)
+    settings = replace(
+        _settings(tmp_path, comparison_root, authorize_fixture=False),
+        unified_comparison_manifest_authority=None,
+    )
+
+    with _api_client(settings) as client:
+        listing = client.get("/api/v1/unified-comparisons")
+        detail = client.get(f"/api/v1/unified-comparisons/{COMPARISON_ID}")
+
+    assert listing.status_code == 200
+    assert [row["comparison_id"] for row in listing.json()["rows"]] == [
+        COMPARISON_ID
+    ]
+    assert detail.status_code == 200
+
+
+def test_sources_outside_an_explicit_allowlist_are_rejected(
+    comparison_pack: tuple[Path, Path], tmp_path: Path
+) -> None:
+    comparison_root, _run_directory = comparison_pack
+    other_authority = {
+        role: dict(identity) for role, identity in FIXTURE_SOURCE_AUTHORITY.items()
+    }
+    other_authority["lstm"]["run_id"] = "LSTM-not-the-fixture-run"
+    settings = replace(
+        _settings(tmp_path, comparison_root),
+        unified_comparison_source_authority=other_authority,
+    )
 
     with _api_client(settings) as client:
         listing = client.get("/api/v1/unified-comparisons")

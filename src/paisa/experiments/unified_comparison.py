@@ -567,6 +567,7 @@ def _capture_source_snapshots(
     training_run: str | Path,
     vertical_slice: str | Path,
     lstm_run: str | Path,
+    source_authority: Mapping[str, Mapping[str, str]] | None = None,
 ) -> SourceSnapshots:
     training = validate_training_run_artifacts(training_run)
     vertical = validate_vertical_slice_artifacts(vertical_slice)
@@ -591,9 +592,9 @@ def _capture_source_snapshots(
             "run_id": values["run_id"],
             "manifest_sha256": values["manifest_sha256"],
         }
-        for role, values in AUTHORITATIVE_SOURCE_ROOTS.items()
+        for role, values in (source_authority or {}).items()
     }
-    if observed_roots != expected_roots:
+    if source_authority is not None and observed_roots != expected_roots:
         raise ValueError(
             "Unified comparison accepts only the three authoritative completed sources"
         )
@@ -819,7 +820,10 @@ def _evidence_specs(snapshots: SourceSnapshots) -> list[EvidenceFile]:
 
 
 def _write_vertical_manifest_certificate(
-    stage_dir: Path, snapshots: SourceSnapshots
+    stage_dir: Path,
+    snapshots: SourceSnapshots,
+    *,
+    expected_certificate_sha256: str | None = None,
 ) -> tuple[str, str]:
     """Write a safe projection bound to the source manifest's immutable digest."""
 
@@ -859,10 +863,10 @@ def _write_vertical_manifest_certificate(
     destination = stage_dir / pack_path
     write_json(payload, destination)
     certificate_sha256 = sha256_file(destination)
-    expected = AUTHORITATIVE_SOURCE_ROOTS["baseline_vertical_slice"].get(
-        "portable_certificate_sha256"
-    )
-    if certificate_sha256 != expected:
+    if (
+        expected_certificate_sha256 is not None
+        and certificate_sha256 != expected_certificate_sha256
+    ):
         raise ValueError("Vertical-slice certificate does not match the allowlisted projection")
     return pack_path, certificate_sha256
 
@@ -2682,14 +2686,83 @@ def _write_pack_manifest(stage_dir: Path, *, comparison_id: str) -> dict[str, An
 
 def _expected_evidence_bindings(
     registry: Mapping[str, str],
+    authority: Mapping[str, Mapping[str, str]],
 ) -> dict[str, tuple[str, str, str]]:
     return expected_evidence_bindings(
         registry,
         portfolio_files=_PORTFOLIO_FILES,
+        source_authority=authority,
     )
 
 
-def _source_checksum_maps(pack_root: Path) -> tuple[dict[str, dict[str, str]], dict[str, int]]:
+def _snapshot_source_authority(
+    snapshots: SourceSnapshots, *, certificate_sha256: str | None = None
+) -> dict[str, dict[str, str]]:
+    """Source identities of the validated input runs (no hard-coded allowlist)."""
+
+    vertical: dict[str, str] = {
+        "run_id": snapshots.vertical.directory.name,
+        "manifest_sha256": snapshots.vertical.manifest_sha256,
+    }
+    if certificate_sha256 is not None:
+        vertical["portable_certificate_sha256"] = certificate_sha256
+    return {
+        "baseline_training": {
+            "run_id": snapshots.training.run_id,
+            "manifest_sha256": snapshots.training.run_manifest_sha256,
+        },
+        "baseline_vertical_slice": vertical,
+        "lstm": {
+            "run_id": snapshots.lstm.run_id,
+            "manifest_sha256": snapshots.lstm.run_manifest_sha256,
+        },
+    }
+
+
+def _pack_source_authority(pack_root: Path) -> dict[str, dict[str, str]]:
+    """Source identities recorded in the pack's checksum-bound source_roots.json.
+
+    Every recorded identity is still cross-checked against the copied source
+    manifests, the vertical-slice certificate and the evidence bindings.
+    """
+
+    payload = _read_json(pack_root / "source_roots.json", field="Source roots")
+    raw_sources = payload.get("sources")
+    if not isinstance(raw_sources, list):
+        raise ValueError("Exactly three source roots are required")
+    authority: dict[str, dict[str, str]] = {}
+    for source in raw_sources:
+        if not isinstance(source, Mapping):
+            raise ValueError("Each source root has an unexpected schema")
+        role = source.get("role")
+        run_id = source.get("run_id")
+        root_sha256 = source.get("integrity_root_sha256")
+        if (
+            role not in _SOURCE_ROLES
+            or role in authority
+            or not isinstance(run_id, str)
+            or not isinstance(root_sha256, str)
+            or not _SHA256.fullmatch(root_sha256)
+        ):
+            raise ValueError("Each source root has an unexpected schema")
+        identity = {
+            "run_id": _safe_id(run_id, field=f"{role} run_id"),
+            "manifest_sha256": root_sha256,
+        }
+        if role == "baseline_vertical_slice":
+            certificate = source.get("integrity_root_pack_sha256")
+            if not isinstance(certificate, str) or not _SHA256.fullmatch(certificate):
+                raise ValueError("Each source root has an unexpected schema")
+            identity["portable_certificate_sha256"] = certificate
+        authority[str(role)] = identity
+    if set(authority) != set(_SOURCE_ROLES):
+        raise ValueError("Exactly three source roots are required")
+    return authority
+
+
+def _source_checksum_maps(
+    pack_root: Path, authority: Mapping[str, Mapping[str, str]]
+) -> tuple[dict[str, dict[str, str]], dict[str, int]]:
     training_manifest = _read_json(
         pack_root / "evidence/source_manifests/baseline_training_run_manifest.json",
         field="Copied baseline training manifest",
@@ -2735,10 +2808,10 @@ def _source_checksum_maps(pack_root: Path) -> tuple[dict[str, dict[str, str]], d
         != "paisa_source_integrity_certificate"
         or vertical_certificate["source_role"] != "baseline_vertical_slice"
         or vertical_certificate["run_id"]
-        != AUTHORITATIVE_SOURCE_ROOTS["baseline_vertical_slice"]["run_id"]
+        != authority["baseline_vertical_slice"]["run_id"]
         or source_manifest["name"] != "manifest.json"
         or vertical_manifest_sha256
-        != AUTHORITATIVE_SOURCE_ROOTS["baseline_vertical_slice"]["manifest_sha256"]
+        != authority["baseline_vertical_slice"]["manifest_sha256"]
         or vertical_certificate["projection_policy"] != "allowlisted_fields_v1"
         or vertical_certificate["raw_manifest_included"] is not False
         or vertical_certificate["disclaimer"] != ACADEMIC_DISCLAIMER
@@ -2821,6 +2894,7 @@ def _validate_source_roots_payload(
     *,
     comparison_id: str,
     inventory: Mapping[str, str],
+    authority: Mapping[str, Mapping[str, str]],
 ) -> dict[str, Any]:
     payload = _read_json(pack_root / "source_roots.json", field="Source roots")
     if set(payload) != {
@@ -2852,7 +2926,7 @@ def _validate_source_roots_payload(
     raw_sources = payload["sources"]
     if not isinstance(raw_sources, list) or len(raw_sources) != len(_SOURCE_ROLES):
         raise ValueError("Exactly three source roots are required")
-    source_maps, payload_counts = _source_checksum_maps(pack_root)
+    source_maps, payload_counts = _source_checksum_maps(pack_root, authority)
     expected_root_paths = {
         "baseline_training": (
             "run_manifest.json",
@@ -2891,7 +2965,7 @@ def _validate_source_roots_payload(
         }:
             raise ValueError("Each source root has an unexpected schema")
         role = str(source["role"])
-        expected_identity = AUTHORITATIVE_SOURCE_ROOTS[role]
+        expected_identity = authority[role]
         root_name, pack_path, artifact_type, derivation = expected_root_paths[role]
         if (
             source["run_id"] != expected_identity["run_id"]
@@ -2911,8 +2985,8 @@ def _validate_source_roots_payload(
             or (derivation == "byte_copy" and pack_sha256 != source["integrity_root_sha256"])
             or (
                 role == "baseline_vertical_slice"
-                and pack_sha256
-                != expected_identity.get("portable_certificate_sha256")
+                and "portable_certificate_sha256" in expected_identity
+                and pack_sha256 != expected_identity["portable_certificate_sha256"]
             )
         ):
             raise ValueError(f"Copied integrity root mismatch for {role}")
@@ -2927,16 +3001,14 @@ def _validate_source_roots_payload(
         "schema_version": "1.0",
         "status": "PASS",
         "symbol": "OGDC",
-        "model_training_run_id": AUTHORITATIVE_SOURCE_ROOTS["baseline_training"][
-            "run_id"
-        ],
+        "model_training_run_id": authority["baseline_training"]["run_id"],
         "registered_model_ids": {
             variant_id: registry[variant_id] for variant_id in BASELINE_VARIANTS
         },
         "disclaimer": ACADEMIC_DISCLAIMER,
     }:
         raise ValueError("Vertical-slice certificate assertions are incomplete")
-    expected_bindings = _expected_evidence_bindings(registry)
+    expected_bindings = _expected_evidence_bindings(registry, authority)
     raw_evidence = payload["evidence_files"]
     if not isinstance(raw_evidence, list):
         raise ValueError("evidence_files must be an array")
@@ -3041,7 +3113,9 @@ def _compare_replayed_outputs(
         raise ValueError("Human report does not match replayed evidence")
 
 
-def _verify_pack_directory(pack_root: Path) -> dict[str, Any]:
+def _verify_pack_directory(
+    pack_root: Path, *, source_authority: Mapping[str, Mapping[str, str]] | None = None
+) -> dict[str, Any]:
     if pack_root.is_symlink() or not pack_root.is_dir():
         raise ValueError("Comparison pack must be a real directory")
     manifest = _read_json(pack_root / "manifest.json", field="Comparison manifest")
@@ -3097,8 +3171,16 @@ def _verify_pack_directory(pack_root: Path) -> dict[str, Any]:
         if sha256_file(actual_files[relative]) != expected:
             raise ValueError(f"Comparison checksum mismatch: {relative}")
 
+    authority = (
+        source_authority
+        if source_authority is not None
+        else _pack_source_authority(pack_root)
+    )
     source_roots = _validate_source_roots_payload(
-        pack_root, comparison_id=comparison_id, inventory=inventory
+        pack_root,
+        comparison_id=comparison_id,
+        inventory=inventory,
+        authority=authority,
     )
     replay = _replay_pack_evidence(pack_root, comparison_id=comparison_id)
     _compare_replayed_outputs(pack_root, replay=replay, source_roots=source_roots)
@@ -3200,7 +3282,9 @@ def _validated_zip_members(archive: zipfile.ZipFile) -> tuple[str, list[zipfile.
     return comparison_id, members
 
 
-def _verify_zip_archive(zip_path: Path) -> dict[str, Any]:
+def _verify_zip_archive(
+    zip_path: Path, *, source_authority: Mapping[str, Mapping[str, str]] | None = None
+) -> dict[str, Any]:
     if zip_path.is_symlink() or not zip_path.is_file():
         raise ValueError("Comparison ZIP must be a regular non-symlink file")
     try:
@@ -3225,7 +3309,9 @@ def _verify_zip_archive(zip_path: Path) -> dict[str, Any]:
                     with archive.open(member, "r") as source, destination.open("xb") as target:
                         shutil.copyfileobj(source, target)
                 pack_root = temp_root / comparison_id
-                result = _verify_pack_directory(pack_root)
+                result = _verify_pack_directory(
+                    pack_root, source_authority=source_authority
+                )
                 expected_names = [
                     f"{comparison_id}/{relative}"
                     for relative in sorted(_regular_files(pack_root))
@@ -3237,24 +3323,26 @@ def _verify_zip_archive(zip_path: Path) -> dict[str, Any]:
         raise ValueError("Comparison ZIP is malformed or corrupt") from exc
 
 
-def _verify_external_sources(
+def _capture_external_sources(
     *,
     training_run: str | Path | None,
     vertical_slice: str | Path | None,
     lstm_run: str | Path | None,
-) -> str:
+    source_authority: Mapping[str, Mapping[str, str]] | None,
+) -> SourceSnapshots | None:
     provided = (training_run, vertical_slice, lstm_run)
     if not any(value is not None for value in provided):
-        return "portable_evidence"
+        return None
     if not all(value is not None for value in provided):
         raise ValueError("External verification requires all three source roots")
-    snapshots = _capture_source_snapshots(
+    assert training_run is not None and vertical_slice is not None
+    assert lstm_run is not None
+    return _capture_source_snapshots(
         training_run=training_run,
         vertical_slice=vertical_slice,
         lstm_run=lstm_run,
+        source_authority=source_authority,
     )
-    _assert_source_snapshots_unchanged(snapshots)
-    return "portable_evidence_and_external_sources"
 
 
 def verify_unified_comparison_pack(
@@ -3264,8 +3352,23 @@ def verify_unified_comparison_pack(
     training_run: str | Path | None = None,
     vertical_slice: str | Path | None = None,
     lstm_run: str | Path | None = None,
+    source_authority: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Verify a comparison directory or deterministic ZIP entirely offline."""
+    """Verify a comparison directory or deterministic ZIP entirely offline.
+
+    Without ``source_authority`` the source identities come from the pack's
+    own checksum-bound ``source_roots.json``; when external source runs are
+    given, the pack must match those runs instead.
+    """
+
+    external = _capture_external_sources(
+        training_run=training_run,
+        vertical_slice=vertical_slice,
+        lstm_run=lstm_run,
+        source_authority=source_authority,
+    )
+    if source_authority is None and external is not None:
+        source_authority = _snapshot_source_authority(external)
 
     candidate = reject_symlink_components(
         Path(pack).expanduser(), label="Unified comparison pack"
@@ -3278,14 +3381,16 @@ def verify_unified_comparison_pack(
     checksum_path: Path | None = None
     zip_sha256: str | None = None
     if resolved.is_dir():
-        result = _verify_pack_directory(resolved)
+        result = _verify_pack_directory(resolved, source_authority=source_authority)
         if checksum is not None:
             sibling_zip = resolved.parent / f"{resolved.name}.zip"
             checksum_path = reject_symlink_components(
                 Path(checksum).expanduser(), label="Comparison checksum sidecar"
             ).resolve(strict=True)
             zip_sha256 = _read_checksum_sidecar(checksum_path, zip_path=sibling_zip)
-            zip_result = _verify_zip_archive(sibling_zip)
+            zip_result = _verify_zip_archive(
+                sibling_zip, source_authority=source_authority
+            )
             if zip_result["comparison_id"] != result["comparison_id"]:
                 raise ValueError("Directory and ZIP comparison IDs disagree")
     elif resolved.is_file() and resolved.suffix == ".zip":
@@ -3300,15 +3405,15 @@ def verify_unified_comparison_pack(
             sidecar_candidate, label="Comparison checksum sidecar"
         ).resolve(strict=True)
         zip_sha256 = _read_checksum_sidecar(checksum_path, zip_path=resolved)
-        result = _verify_zip_archive(resolved)
+        result = _verify_zip_archive(resolved, source_authority=source_authority)
     else:
         raise ValueError("Pack must be a comparison directory or .zip file")
 
-    source_verification = _verify_external_sources(
-        training_run=training_run,
-        vertical_slice=vertical_slice,
-        lstm_run=lstm_run,
-    )
+    if external is None:
+        source_verification = "portable_evidence"
+    else:
+        _assert_source_snapshots_unchanged(external)
+        source_verification = "portable_evidence_and_external_sources"
     return {
         **result,
         "pack": resolved.name,
@@ -3378,14 +3483,21 @@ def build_unified_price_model_comparison(
     vertical_slice: str | Path,
     lstm_run: str | Path,
     create_zip: bool = True,
+    source_authority: Mapping[str, Mapping[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Build an immutable comparison solely from the three completed sources."""
+    """Build an immutable comparison solely from the three completed sources.
+
+    Any completed, mutually bound training/vertical-slice/LSTM run set is
+    accepted. Pass ``source_authority`` to restrict the build to an explicit
+    allowlist (for example ``AUTHORITATIVE_SOURCE_ROOTS``).
+    """
 
     resolved_id = _safe_id(comparison_id, field="comparison_id")
     snapshots = _capture_source_snapshots(
         training_run=training_run,
         vertical_slice=vertical_slice,
         lstm_run=lstm_run,
+        source_authority=source_authority,
     )
     repo_root = Path(__file__).resolve().parents[3]
     output_candidate = reject_symlink_components(
@@ -3424,7 +3536,18 @@ def build_unified_price_model_comparison(
         specs = _evidence_specs(snapshots)
         _copy_evidence(stage_dir, snapshots, specs)
         certificate_path, certificate_sha256 = _write_vertical_manifest_certificate(
-            stage_dir, snapshots
+            stage_dir,
+            snapshots,
+            expected_certificate_sha256=(
+                source_authority["baseline_vertical_slice"].get(
+                    "portable_certificate_sha256"
+                )
+                if source_authority is not None
+                else None
+            ),
+        )
+        pack_authority = _snapshot_source_authority(
+            snapshots, certificate_sha256=certificate_sha256
         )
         source_roots = _source_roots_payload(
             resolved_id,
@@ -3437,7 +3560,7 @@ def build_unified_price_model_comparison(
         replay = _replay_pack_evidence(stage_dir, comparison_id=resolved_id)
         _write_replayed_outputs(stage_dir, replay, source_roots=source_roots)
         _write_pack_manifest(stage_dir, comparison_id=resolved_id)
-        _verify_pack_directory(stage_dir)
+        _verify_pack_directory(stage_dir, source_authority=pack_authority)
 
         if staged_zip is not None:
             assert staged_checksum is not None
@@ -3446,7 +3569,7 @@ def build_unified_price_model_comparison(
                 f"{zip_sha256}  {staged_zip.name}\n", encoding="ascii"
             )
             _read_checksum_sidecar(staged_checksum, zip_path=staged_zip)
-            _verify_zip_archive(staged_zip)
+            _verify_zip_archive(staged_zip, source_authority=pack_authority)
 
         _assert_source_snapshots_unchanged(snapshots)
         _publish_staged_pack(

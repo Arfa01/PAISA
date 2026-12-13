@@ -60,7 +60,19 @@ ACADEMIC_DISCLAIMER = "Academic simulation; not financial advice."
 TREE_MODELS: tuple[str, ...] = ("M-001", "M-002", "M-003", "M-004")
 LSTM_MODELS: tuple[str, ...] = ("M-005", "M-006")
 ALL_MODELS: tuple[str, ...] = TREE_MODELS + LSTM_MODELS
-ARMS: tuple[str, ...] = ("price_only", "price_plus_counts", "price_plus_news")
+ARMS: tuple[str, ...] = (
+    "price_only",
+    "price_plus_counts",
+    "price_plus_news",
+    "price_plus_macro",
+    "price_plus_macro_plus_news",
+)
+MACRO_FEATURE_COLUMNS: tuple[str, ...] = (
+    "brent_ret_1d",
+    "brent_ret_5d",
+    "usdpkr_ret_1d",
+    "usdpkr_ret_5d",
+)
 LABELS: tuple[str, ...] = ("close_to_close", "open_to_close")
 REPEATED_HOLDOUT_START = date(2026, 1, 23)
 REPEATED_HOLDOUT_END = date(2026, 12, 11)
@@ -74,7 +86,64 @@ def arm_feature_columns(arm: str) -> tuple[str, ...]:
         return base + news_feature_columns(include_sentiment=False)
     if arm == "price_plus_news":
         return base + news_feature_columns(include_sentiment=True)
+    if arm == "price_plus_macro":
+        return base + MACRO_FEATURE_COLUMNS
+    if arm == "price_plus_macro_plus_news":
+        return base + MACRO_FEATURE_COLUMNS + news_feature_columns(include_sentiment=True)
     raise ValueError(f"Unknown experiment arm: {arm}")
+
+
+def build_daily_macro_features(
+    *,
+    trading_days: Sequence[date],
+    brent_df: pd.DataFrame,
+    usdpkr_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Build strictly causal daily and 5-day changes for Brent crude and USD/PKR.
+
+    For each PSX ``target_date = D``, only macro observations with
+    ``macro_date < D`` (strictly before D, normally D-1 close published prior
+    to 08:00 PKT on D) are visible.  Holidays are forward-filled; values are
+    never backfilled.
+    """
+
+    sorted_days = sorted(dict.fromkeys(trading_days))
+    if not sorted_days:
+        raise ValueError("trading_days must not be empty")
+    cal = pd.DataFrame({"target_date_ts": pd.to_datetime(sorted_days)})
+
+    def _align_series(raw: pd.DataFrame, value_col: str, prefix: str) -> pd.DataFrame:
+        s = raw[["date", value_col]].copy()
+        s["macro_ts"] = pd.to_datetime(s["date"])
+        s[value_col] = pd.to_numeric(s[value_col], errors="coerce")
+        s = s.dropna(subset=["macro_ts", value_col]).sort_values("macro_ts").drop_duplicates(subset=["macro_ts"])
+        # Strict backward as-of join with allow_exact_matches=False -> macro_date < target_date
+        aligned = pd.merge_asof(
+            cal,
+            s[["macro_ts", value_col]],
+            left_on="target_date_ts",
+            right_on="macro_ts",
+            direction="backward",
+            allow_exact_matches=False,
+        )
+        level = aligned[value_col].astype(float)
+        # Forward-fill holidays is implicit in merge_asof; NEVER backfill leading NaNs
+        ret_1d = level.pct_change(periods=1, fill_method=None)
+        ret_5d = level.pct_change(periods=5, fill_method=None)
+        return pd.DataFrame(
+            {
+                f"{prefix}_ret_1d": ret_1d,
+                f"{prefix}_ret_5d": ret_5d,
+            }
+        )
+
+    brent_feats = _align_series(brent_df, "brent_usd", "brent")
+    fx_feats = _align_series(usdpkr_df, "usdpkr", "usdpkr")
+    out = pd.concat(
+        [pd.DataFrame({"target_date": sorted_days}), brent_feats, fx_feats],
+        axis=1,
+    )
+    return out
 
 
 def load_deduped_headlines(path: Path) -> list[ClassifiedHeadline]:
@@ -134,6 +203,8 @@ def prepare_stock_experiment_frame(
     price_df: pd.DataFrame,
     headlines: Sequence[ClassifiedHeadline],
     title_scores: Mapping[str, float],
+    brent_df: pd.DataFrame | None = None,
+    usdpkr_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Build leakage-safe feature + label + news frame for one stock.
 
@@ -196,6 +267,15 @@ def prepare_stock_experiment_frame(
         cutoff_pkt=DEFAULT_CUTOFF_PKT,
     )
     joined = join_news_to_price_rows(rows, news_df, feature_date_col="feature_date", target_date_col="target_date")
+    if brent_df is not None and usdpkr_df is not None:
+        macro_df = build_daily_macro_features(
+            trading_days=all_trading_days,
+            brent_df=brent_df,
+            usdpkr_df=usdpkr_df,
+        )
+        joined = join_news_to_price_rows(
+            joined, macro_df, feature_date_col="feature_date", target_date_col="target_date"
+        )
     return joined
 
 

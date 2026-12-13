@@ -1,19 +1,15 @@
-"""CLI runner for Task 1: walk-forward sentiment vs price-only experiment.
+"""CLI runner for Task 1: walk-forward sentiment & macro vs price-only experiment.
 
-Usage:
-  # 1) Run all four tree models (M-001..M-004) in paisa-test:
-  python scripts/run_sentiment_experiment.py \
-      --prices-dir /prices \
-      --headlines /news/pk_energy_macro_2021_2026_deduped.jsonl.gz \
-      --scores /news/finbert_title_scores.jsonl.gz \
-      --output-dir /out \
-      --models trees
+Supports 5 arms on identical dates, models, seeds, and splits:
+  - A: ``price_only``
+  - B: ``price_plus_counts``
+  - C: ``price_plus_news``
+  - D: ``price_plus_macro`` (Brent crude + USD/PKR)
+  - E: ``price_plus_macro_plus_news`` (Brent + USD/PKR + news)
 
-  # 2) Time ONE LSTM fit first in paisa-lstm (required by Task 1 brief):
-  python scripts/run_sentiment_experiment.py ... --time-one-lstm
-
-  # 3) Run all LSTM models (M-005, M-006) in paisa-lstm:
-  python scripts/run_sentiment_experiment.py ... --models lstms
+Reuses existing per-arm prediction CSVs under ``--output-dir/predictions/``
+when ``--reuse-predictions`` is passed so Arms D & E can be added cleanly
+without recomputing Arms A, B, C.
 
 Academic simulation; not financial advice.
 """
@@ -49,20 +45,22 @@ from paisa.experiments.sentiment_experiment import (
     run_tree_walk_forward,
 )
 
-SCOPES: dict[str, tuple[str, ...]] = {
-    "OGDC": ("OGDC",),
-    "POOLED": ("OGDC", "PPL", "MARI", "POL"),
-}
-
 
 def _build_scope_frames(
     *,
     prices_dir: Path,
     headlines_path: Path,
     scores_path: Path,
+    macro_dir: Path | None,
 ) -> dict[str, pd.DataFrame]:
     headlines = load_deduped_headlines(headlines_path)
     scores = load_finbert_scores(scores_path)
+    brent_df = None
+    usdpkr_df = None
+    if macro_dir is not None:
+        brent_df = pd.read_csv(macro_dir / "brent_eia_daily.csv")
+        usdpkr_df = pd.read_csv(macro_dir / "usdpkr_currencyfreaks_daily.csv")
+
     per_stock: dict[str, pd.DataFrame] = {}
     for ticker in ("OGDC", "PPL", "MARI", "POL"):
         csv_path = prices_dir / f"{ticker}.csv"
@@ -74,6 +72,8 @@ def _build_scope_frames(
             price_df=price_df,
             headlines=headlines,
             title_scores=scores,
+            brent_df=brent_df,
+            usdpkr_df=usdpkr_df,
         )
     pooled = (
         pd.concat([per_stock[t] for t in ("OGDC", "PPL", "MARI", "POL")], ignore_index=True)
@@ -83,6 +83,21 @@ def _build_scope_frames(
     return {"OGDC": per_stock["OGDC"], "POOLED": pooled}
 
 
+def _paired_tests(
+    *,
+    dates: list[Any],
+    y_true: np.ndarray,
+    pred_base: np.ndarray,
+    pred_alt: np.ndarray,
+) -> dict[str, Any]:
+    return {
+        "mcnemar": exact_mcnemar_test(y_true, pred_base, pred_alt),
+        "block_bootstrap": moving_block_bootstrap_diff(
+            dates=dates, y_true=y_true, pred_a=pred_base, pred_b=pred_alt
+        ),
+    }
+
+
 def _summarize_model_arms(
     preds_by_arm: dict[str, pd.DataFrame],
     *,
@@ -90,42 +105,63 @@ def _summarize_model_arms(
     label_name: str,
     model_id: str,
 ) -> dict[str, Any]:
-    ref = preds_by_arm["price_only"]
+    ref_arm = "price_only" if "price_only" in preds_by_arm else next(iter(preds_by_arm))
+    ref = preds_by_arm[ref_arm]
     y_true = ref["y_true"].to_numpy(dtype=int)
-    dates = list(ref["target_date"].values)
+    dates = list(pd.to_datetime(ref["target_date"]).dt.date.values)
 
     arm_metrics: dict[str, Any] = {}
-    for arm in ARMS:
-        df_arm = preds_by_arm[arm]
-        assert list(df_arm["target_date"].values) == dates
+    for arm, df_arm in preds_by_arm.items():
+        arm_dates = list(pd.to_datetime(df_arm["target_date"]).dt.date.values)
+        assert arm_dates == dates, f"Date mismatch on {scope}/{label_name}/{model_id}/{arm}"
         assert list(df_arm["ticker"].values) == list(ref["ticker"].values)
         arm_metrics[arm] = classification_summary(
             y_true, df_arm["y_pred"].to_numpy(dtype=int)
         )
 
-    pred_price = ref["y_pred"].to_numpy(dtype=int)
-    pred_news = preds_by_arm["price_plus_news"]["y_pred"].to_numpy(dtype=int)
-    pred_counts = preds_by_arm["price_plus_counts"]["y_pred"].to_numpy(dtype=int)
+    out: dict[str, Any] = {
+        "scope": scope,
+        "label": label_name,
+        "model_id": model_id,
+        "arms": arm_metrics,
+    }
 
-    tests_news_vs_price = {
-        "mcnemar": exact_mcnemar_test(y_true, pred_price, pred_news),
-        "block_bootstrap": moving_block_bootstrap_diff(
-            dates=dates, y_true=y_true, pred_a=pred_price, pred_b=pred_news
-        ),
-    }
-    tests_counts_vs_price = {
-        "mcnemar": exact_mcnemar_test(y_true, pred_price, pred_counts),
-        "block_bootstrap": moving_block_bootstrap_diff(
-            dates=dates, y_true=y_true, pred_a=pred_price, pred_b=pred_counts
-        ),
-    }
+    if "price_only" in preds_by_arm and "price_plus_news" in preds_by_arm:
+        out["tests_news_vs_price"] = _paired_tests(
+            dates=dates,
+            y_true=y_true,
+            pred_base=preds_by_arm["price_only"]["y_pred"].to_numpy(dtype=int),
+            pred_alt=preds_by_arm["price_plus_news"]["y_pred"].to_numpy(dtype=int),
+        )
+    if "price_only" in preds_by_arm and "price_plus_counts" in preds_by_arm:
+        out["tests_counts_vs_price"] = _paired_tests(
+            dates=dates,
+            y_true=y_true,
+            pred_base=preds_by_arm["price_only"]["y_pred"].to_numpy(dtype=int),
+            pred_alt=preds_by_arm["price_plus_counts"]["y_pred"].to_numpy(dtype=int),
+        )
+    if "price_only" in preds_by_arm and "price_plus_macro" in preds_by_arm:
+        out["tests_macro_vs_price"] = _paired_tests(
+            dates=dates,
+            y_true=y_true,
+            pred_base=preds_by_arm["price_only"]["y_pred"].to_numpy(dtype=int),
+            pred_alt=preds_by_arm["price_plus_macro"]["y_pred"].to_numpy(dtype=int),
+        )
+    if "price_plus_macro" in preds_by_arm and "price_plus_macro_plus_news" in preds_by_arm:
+        out["tests_macro_news_vs_macro"] = _paired_tests(
+            dates=dates,
+            y_true=y_true,
+            pred_base=preds_by_arm["price_plus_macro"]["y_pred"].to_numpy(dtype=int),
+            pred_alt=preds_by_arm["price_plus_macro_plus_news"]["y_pred"].to_numpy(dtype=int),
+        )
 
     # Repeated-evaluation slice on the old 219-day OGDC holdout (2026-01-23..2026-12-11)
     repeated_eval: dict[str, Any] | None = None
     if scope == "OGDC":
-        mask = ref["target_date"].map(
-            lambda d: REPEATED_HOLDOUT_START <= d <= REPEATED_HOLDOUT_END
-        ).to_numpy()
+        mask = np.asarray(
+            [REPEATED_HOLDOUT_START <= d <= REPEATED_HOLDOUT_END for d in dates],
+            dtype=bool,
+        )
         if int(mask.sum()) > 0:
             y_rep = y_true[mask]
             repeated_eval = {
@@ -133,39 +169,42 @@ def _summarize_model_arms(
                 "window": f"{REPEATED_HOLDOUT_START}..{REPEATED_HOLDOUT_END}",
                 "arms": {
                     arm: classification_summary(
-                        y_rep, preds_by_arm[arm]["y_pred"].to_numpy(dtype=int)[mask]
+                        y_rep, df_arm["y_pred"].to_numpy(dtype=int)[mask]
                     )
-                    for arm in ARMS
+                    for arm, df_arm in preds_by_arm.items()
                 },
             }
+    out["repeated_evaluation_219d"] = repeated_eval
+    return out
 
-    return {
-        "scope": scope,
-        "label": label_name,
-        "model_id": model_id,
-        "arms": arm_metrics,
-        "tests_news_vs_price": tests_news_vs_price,
-        "tests_counts_vs_price": tests_counts_vs_price,
-        "repeated_evaluation_219d": repeated_eval,
-    }
+
+def _load_cached_pred(path: Path) -> pd.DataFrame:
+    df = pd.read_csv(path)
+    df["feature_date"] = pd.to_datetime(df["feature_date"]).dt.date
+    df["target_date"] = pd.to_datetime(df["target_date"]).dt.date
+    return df
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="PAISA Task 1 sentiment experiment")
+    parser = argparse.ArgumentParser(description="PAISA Task 1 sentiment & macro experiment")
     parser.add_argument("--prices-dir", type=Path, required=True)
     parser.add_argument("--headlines", type=Path, required=True)
     parser.add_argument("--scores", type=Path, required=True)
+    parser.add_argument("--macro-dir", type=Path, default=None)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--models", choices=("trees", "lstms", "all"), default="trees")
     parser.add_argument(
-        "--models",
-        choices=("trees", "lstms", "all"),
-        default="trees",
+        "--arms",
+        type=str,
+        default=None,
+        help="Comma-separated arms to evaluate (default: all 5 if --macro-dir given, else first 3).",
     )
     parser.add_argument(
-        "--time-one-lstm",
+        "--reuse-predictions",
         action="store_true",
-        help="Time one LSTM fit (OGDC close_to_close M-005 price_plus_news, 5 folds) and estimate total runtime.",
+        help="Reuse existing prediction CSVs in --output-dir/predictions/ instead of retraining completed arms.",
     )
+    parser.add_argument("--time-one-lstm", action="store_true")
     args = parser.parse_args()
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -173,6 +212,7 @@ def main() -> None:
         prices_dir=args.prices_dir,
         headlines_path=args.headlines,
         scores_path=args.scores,
+        macro_dir=args.macro_dir,
     )
 
     if args.time_one_lstm:
@@ -184,22 +224,19 @@ def main() -> None:
             arm="price_plus_news",
         )
         ogdc_5folds = time.perf_counter() - t0
-        # Total LSTM runs: 2 models x 3 arms x 2 labels = 12 runs on OGDC + 12 runs on POOLED (~4x rows)
-        est_ogdc_total = ogdc_5folds * 12
-        est_pooled_total = ogdc_5folds * 3.5 * 12
-        est_all_seconds = est_ogdc_total + est_pooled_total
         timing = {
             "one_fold_seconds": [round(s, 2) for s in fold_secs],
             "ogdc_one_run_5folds_seconds": round(ogdc_5folds, 2),
-            "estimated_ogdc_all_12_runs_minutes": round(est_ogdc_total / 60.0, 1),
-            "estimated_pooled_all_12_runs_minutes": round(est_pooled_total / 60.0, 1),
-            "estimated_total_all_24_runs_minutes": round(est_all_seconds / 60.0, 1),
         }
         print(json.dumps(timing, indent=2))
-        (args.output_dir / "lstm_timing_estimate.json").write_text(
-            json.dumps(timing, indent=2) + "\n", encoding="utf-8"
-        )
         return
+
+    if args.arms:
+        selected_arms = tuple(a.strip() for a in args.arms.split(",") if a.strip())
+    elif args.macro_dir is not None:
+        selected_arms = ARMS
+    else:
+        selected_arms = ("price_only", "price_plus_counts", "price_plus_news")
 
     selected_models = (
         TREE_MODELS
@@ -219,23 +256,27 @@ def main() -> None:
         for label_name in LABELS:
             for model_id in selected_models:
                 preds_by_arm: dict[str, pd.DataFrame] = {}
-                for arm in ARMS:
-                    t0 = time.perf_counter()
-                    if model_id in TREE_MODELS:
-                        pred_df = run_tree_walk_forward(
-                            df, label_name=label_name, model_id=model_id, arm=arm
-                        )
+                for arm in selected_arms:
+                    cache_path = pred_dir / f"{scope}_{label_name}_{model_id}_{arm}.csv.gz"
+                    if args.reuse_predictions and cache_path.is_file():
+                        pred_df = _load_cached_pred(cache_path)
+                        dt = 0.0
+                        tag = "CACHED"
                     else:
-                        pred_df, _ = run_lstm_walk_forward(
-                            df, label_name=label_name, model_id=model_id, arm=arm
-                        )
-                    dt = time.perf_counter() - t0
+                        t0 = time.perf_counter()
+                        if model_id in TREE_MODELS:
+                            pred_df = run_tree_walk_forward(
+                                df, label_name=label_name, model_id=model_id, arm=arm
+                            )
+                        else:
+                            pred_df, _ = run_lstm_walk_forward(
+                                df, label_name=label_name, model_id=model_id, arm=arm
+                            )
+                        dt = time.perf_counter() - t0
+                        pred_df.to_csv(cache_path, index=False, compression="gzip")
+                        tag = f"{dt:.1f}s"
+
                     preds_by_arm[arm] = pred_df
-                    pred_df.to_csv(
-                        pred_dir / f"{scope}_{label_name}_{model_id}_{arm}.csv.gz",
-                        index=False,
-                        compression="gzip",
-                    )
                     m = classification_summary(
                         pred_df["y_true"].to_numpy(dtype=int),
                         pred_df["y_pred"].to_numpy(dtype=int),
@@ -243,13 +284,14 @@ def main() -> None:
                     print(
                         f"[{scope} | {label_name} | {model_id} | {arm}] "
                         f"n={m['rows']} bal_acc={m['balanced_accuracy']:.4f} "
-                        f"mcc={m['mcc']:+.4f} acc={m['accuracy']:.4f} ({dt:.1f}s)",
+                        f"mcc={m['mcc']:+.4f} acc={m['accuracy']:.4f} ({tag})",
                         flush=True,
                     )
 
                 base_key = f"{scope}:{label_name}"
                 if base_key not in baselines:
-                    baselines[base_key] = evaluate_baselines(preds_by_arm["price_only"])
+                    ref_df = preds_by_arm.get("price_only") or next(iter(preds_by_arm.values()))
+                    baselines[base_key] = evaluate_baselines(ref_df)
 
                 entry = _summarize_model_arms(
                     preds_by_arm, scope=scope, label_name=label_name, model_id=model_id
@@ -259,12 +301,13 @@ def main() -> None:
     payload = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "models_group": args.models,
+        "arms": list(selected_arms),
         "elapsed_seconds": round(time.perf_counter() - t_start, 2),
         "baselines": baselines,
         "results": results,
         "disclaimer": ACADEMIC_DISCLAIMER,
     }
-    out_file = args.output_dir / f"results_{args.models}.json"
+    out_file = args.output_dir / f"results_{args.models}_5arms.json"
     out_file.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     print(f"Saved {out_file} in {payload['elapsed_seconds']}s")
 

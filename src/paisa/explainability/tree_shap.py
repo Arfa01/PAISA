@@ -3198,7 +3198,9 @@ def _read_and_validate_local(
     }
     for model_id in MODEL_ORDER:
         path = pack_root / "local_explanations" / f"{model_id}.csv"
-        frame = pd.read_csv(path, keep_default_na=False)
+        frame = pd.read_csv(
+            path, keep_default_na=False, float_precision="round_trip"
+        )
         if tuple(frame.columns) != LOCAL_COLUMNS:
             raise ValueError(f"{model_id} local explanation columns are invalid")
         feature_columns = columns_by_model[model_id]

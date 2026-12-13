@@ -65,6 +65,9 @@ _OGDC_NAME_RE = re.compile(
 )
 
 _PPL_NAME_RE = re.compile(r"\bpakistan\s+petroleum(?:\s+(?:limited|ltd))?\b", re.IGNORECASE)
+_PPL_DEALERS_EXCLUDE_RE = re.compile(
+    r"\bpakistan\s+petroleum\s+dealers\b", re.IGNORECASE
+)
 _PPL_SYMBOL_RE = re.compile(r"\bppl\b", re.IGNORECASE)
 _PPL_US_EXCLUDE_RE = re.compile(
     r"\b(?:ppl\s+corp(?:oration)?|pennsylvania\s+power|allentown|kentucky\s+utilities|"
@@ -94,7 +97,8 @@ _POL_PRODUCTS_RE = re.compile(
 _SECTOR_ENERGY_RE = re.compile(
     r"(?:oil\s*(?:and|&)\s*gas|crude\s+oil|\bbrent\b|petroleum|natural\s+gas|"
     r"\br?lng\b|circular\s+debt|gas\s+tariff|petroleum\s+levy|fuel\s+price|"
-    r"petrol\s+price|diesel\s+price|refinery|exploration\s+and\s+production|"
+    r"petrol\s+price|diesel\s+price|\bpol\s+(?:prices?|products?|rates?|sales|levy)\b|"
+    r"refinery|exploration\s+and\s+production|"
     r"\bogra\b|\bsngpl\b|\bssgc\b|sui\s+northern|sui\s+southern|"
     r"pakistan\s+state\s+oil|\bpso\b|attock\s+refinery|hubco|energy\s+sector|"
     r"power\s+sector|gas\s+discovery|oil\s+discovery|hydrocarbon|offshore\s+drilling)",
@@ -203,59 +207,55 @@ def classify_flags(
 ) -> dict[str, bool]:
     """Recompute strict company, sector, and macro flags in Python.
 
-    Company rules:
-      - OGDC: OGDC/OGDCL symbol, OR "oil and/& gas development company/co/ltd"
-        with Pakistan context.
-      - PPL: "Pakistan Petroleum", OR bare "PPL" with Pakistan context
-        (explicitly excluding US PPL Corp).
-      - MARI: "Mari Petroleum" / "Mari Energies" / "Mari Gas", OR "MPCL" with
-        Pakistan context.
-      - POL: "Pakistan Oilfields", OR bare "POL" with Pakistan context AND a
-        company cue (excluding "POL prices/products/rates/sales/levy").
+    All company, sector, and macro topic terms are matched strictly on the
+    cleaned headline only (never V2Organizations).  Pakistan context may come
+    from the headline, V2Organizations, or a Pakistani news domain.
     """
 
     cleaned = clean_headline(title)
     orgs = str(v2_organizations or "")
     domain = str(source_domain or "").strip().lower()
-    combined = f"{cleaned} {orgs}"
     pk = has_pakistan_context(
         title=cleaned, v2_organizations=orgs, source_domain=domain
     )
 
     match_ogdc = bool(
-        not _OGDC_EXCLUDE_RE.search(combined)
+        not _OGDC_EXCLUDE_RE.search(cleaned)
         and (
-            _OGDC_SYMBOL_RE.search(combined)
-            or (pk and _OGDC_NAME_RE.search(combined))
+            _OGDC_SYMBOL_RE.search(cleaned)
+            or (pk and _OGDC_NAME_RE.search(cleaned))
         )
     )
 
     match_ppl = bool(
-        _PPL_NAME_RE.search(combined)
-        or (
-            pk
-            and _PPL_SYMBOL_RE.search(combined)
-            and not _PPL_US_EXCLUDE_RE.search(combined)
+        not _PPL_DEALERS_EXCLUDE_RE.search(cleaned)
+        and (
+            _PPL_NAME_RE.search(cleaned)
+            or (
+                pk
+                and _PPL_SYMBOL_RE.search(cleaned)
+                and not _PPL_US_EXCLUDE_RE.search(cleaned)
+            )
         )
     )
 
     match_mari = bool(
-        _MARI_NAME_RE.search(combined)
-        or (pk and _MARI_SYMBOL_RE.search(combined))
+        _MARI_NAME_RE.search(cleaned)
+        or (pk and _MARI_SYMBOL_RE.search(cleaned))
     )
 
     match_pol = bool(
-        _POL_NAME_RE.search(combined)
+        _POL_NAME_RE.search(cleaned)
         or (
             pk
-            and _POL_SYMBOL_RE.search(combined)
-            and _POL_COMPANY_CUE_RE.search(combined)
+            and _POL_SYMBOL_RE.search(cleaned)
+            and _POL_COMPANY_CUE_RE.search(cleaned)
             and not _POL_PRODUCTS_RE.search(cleaned)
         )
     )
 
-    match_sector_energy = bool(pk and _SECTOR_ENERGY_RE.search(combined))
-    match_macro_pk = bool(pk and _MACRO_PK_RE.search(combined))
+    match_sector_energy = bool(pk and _SECTOR_ENERGY_RE.search(cleaned))
+    match_macro_pk = bool(pk and _MACRO_PK_RE.search(cleaned))
 
     return {
         "match_ogdc": match_ogdc,
@@ -277,17 +277,21 @@ def is_english_like_headline(title: str) -> bool:
     return (ascii_letters / len(letters)) >= 0.80
 
 
+DEFAULT_TITLE_DEDUP_WINDOW_DAYS = 3
+
+
 def classify_and_deduplicate_rows(
     rows: Iterable[Mapping[str, object]],
     *,
     min_title_length: int = 10,
+    title_dedup_window_days: int = DEFAULT_TITLE_DEDUP_WINDOW_DAYS,
 ) -> list[ClassifiedHeadline]:
-    """Unescape, re-tag, and deduplicate by URL and identical title.
+    """Unescape, re-tag, and deduplicate by URL and identical title (3-day window).
 
     Sorted ascending by ``seen_utc`` first so deduplication always keeps the
-    earliest observed timestamp (never pulling a later re-crawl earlier or
-    shifting an earlier headline later).  Rows whose recomputed flags are all
-    False or whose headline is non-Latin (unsupported by FinBERT) are dropped.
+    earliest observed timestamp.  Exact URLs are deduplicated globally;
+    identical headlines are deduplicated only within ``title_dedup_window_days``
+    (default 3 days) so recurring daily headlines across weeks/years still count.
     """
 
     parsed: list[ClassifiedHeadline] = []
@@ -327,16 +331,19 @@ def classify_and_deduplicate_rows(
 
     parsed.sort(key=lambda item: (item.seen_utc, item.url.casefold(), item.title_id))
 
+    dedup_window = timedelta(days=title_dedup_window_days)
     seen_urls: set[str] = set()
-    seen_titles: set[str] = set()
+    last_kept_by_title: dict[str, datetime] = {}
     deduped: list[ClassifiedHeadline] = []
     for item in parsed:
         url_key = item.url.casefold()
-        title_key = item.title_id
-        if url_key in seen_urls or title_key in seen_titles:
+        if url_key in seen_urls:
+            continue
+        prev_seen = last_kept_by_title.get(item.title_id)
+        if prev_seen is not None and (item.seen_utc - prev_seen) <= dedup_window:
             continue
         seen_urls.add(url_key)
-        seen_titles.add(title_key)
+        last_kept_by_title[item.title_id] = item.seen_utc
         deduped.append(item)
     return deduped
 
@@ -492,6 +499,47 @@ def build_daily_news_features(
         records.append(row)
 
     return pd.DataFrame(records)
+
+
+def join_news_to_price_rows(
+    price_df: pd.DataFrame,
+    news_df: pd.DataFrame,
+    *,
+    feature_date_col: str = "feature_date",
+    target_date_col: str = "target_date",
+) -> pd.DataFrame:
+    """Join daily news features onto price-feature rows strictly by ``target_date``.
+
+    Each price row at ``feature_date = D-1`` predicts ``target_date = D``.
+    News features keyed by ``target_date = D`` contain only headlines seen
+    strictly before ``08:00 PKT`` on ``D`` (including overnight/weekend news
+    after ``D-1`` close).  Joining on ``target_date`` (never ``feature_date``)
+    ensures every row predicting ``D`` uses prices up to ``D-1`` and pre-open
+    news up to ``08:00 PKT`` on ``D``.
+    """
+
+    if feature_date_col not in price_df.columns or target_date_col not in price_df.columns:
+        raise ValueError(
+            f"price_df must contain both '{feature_date_col}' and '{target_date_col}'"
+        )
+    if target_date_col not in news_df.columns:
+        raise ValueError(f"news_df must contain '{target_date_col}'")
+
+    left = price_df.copy()
+    right = news_df.copy()
+    left["_join_target_date"] = pd.to_datetime(left[target_date_col]).dt.date
+    left_feat_dates = pd.to_datetime(left[feature_date_col]).dt.date
+    if (left_feat_dates >= left["_join_target_date"]).any():
+        raise ValueError("Every price row must satisfy feature_date < target_date")
+    right["_join_target_date"] = pd.to_datetime(right[target_date_col]).dt.date
+    if right["_join_target_date"].duplicated().any():
+        raise ValueError("news_df must have at most one row per target_date")
+
+    right_cols = ["_join_target_date"] + [
+        c for c in right.columns if c not in (target_date_col, "_join_target_date")
+    ]
+    merged = left.merge(right[right_cols], on="_join_target_date", how="left", validate="many_to_one")
+    return merged.drop(columns=["_join_target_date"])
 
 
 def news_feature_columns(*, include_sentiment: bool) -> tuple[str, ...]:

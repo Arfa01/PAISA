@@ -18,6 +18,7 @@ from paisa.sentiment.gdelt_features import (
     clean_headline,
     compute_title_id,
     cutoff_utc_for_trading_day,
+    join_news_to_price_rows,
     news_feature_columns,
 )
 
@@ -113,6 +114,124 @@ def test_company_flag_precision_rules():
         title="50 oil and gas companies sign Oil and Gas Decarbonization Charter (OGDC) at COP28",
         source_domain="oilreviewmiddleeast.com",
     )["match_ogdc"] is False
+
+    # Checkpoint 2 fixes: headline-only for company, sector, and macro topics + PPL dealers exclusion
+    assert classify_flags(
+        title="Pakistan Petroleum Dealers Association threatens strike",
+        v2_organizations="Pakistan Petroleum Dealers Association,10",
+        source_domain="dawn.com",
+    )["match_ppl"] is False
+    # Company mentioned only in V2Organizations (NOT headline) must NOT match company flag
+    org_only_company = classify_flags(
+        title="Stocks rebound on institutional buying binge",
+        v2_organizations="Pakistan Petroleum Limited,100;Mari Petroleum,200;Pakistan Oilfields,300;OGDC,400",
+        source_domain="thenews.com.pk",
+    )
+    assert org_only_company["match_ogdc"] is False
+    assert org_only_company["match_ppl"] is False
+    assert org_only_company["match_mari"] is False
+    assert org_only_company["match_pol"] is False
+    # Non-economic headline with energy/macro org in V2Organizations must NOT match sector/macro
+    hockey = classify_flags(
+        title="NBP edge WAPDA to win third CNS hockey title",
+        v2_organizations="Mari Petroleum,10;Oil and Gas Regulatory Authority,50;International Monetary Fund,90",
+        source_domain="thenews.com.pk",
+    )
+    assert hockey["match_mari"] is False
+    assert hockey["match_sector_energy"] is False
+    assert hockey["match_macro_pk"] is False
+
+
+def test_deduplication_three_day_window_keeps_recurring_headlines():
+    rows = [
+        _row(
+            gdelt_date="20240110020000",
+            title="PSX closes higher on institutional buying",
+            url="https://dawn.com/news/1",
+        ),
+        _row(
+            gdelt_date="20240112020000",  # 2 days later (<= 3 days) -> deduped
+            title="PSX closes higher on institutional buying",
+            url="https://dawn.com/news/2",
+        ),
+        _row(
+            gdelt_date="20240120020000",  # 10 days later (> 3 days) -> kept!
+            title="PSX closes higher on institutional buying",
+            url="https://dawn.com/news/3",
+        ),
+        _row(
+            gdelt_date="20250120020000",  # 1 year later -> kept!
+            title="PSX closes higher on institutional buying",
+            url="https://dawn.com/news/4",
+        ),
+    ]
+    deduped = classify_and_deduplicate_rows(rows)
+    assert len(deduped) == 3
+    assert [item.seen_utc.date() for item in deduped] == [
+        date(2024, 1, 10),
+        date(2024, 1, 20),
+        date(2025, 1, 20),
+    ]
+
+
+def test_join_news_to_price_rows_aligns_by_target_date_not_feature_date():
+    trading_days = [
+        date(2024, 1, 8),   # Mon
+        date(2024, 1, 9),   # Tue
+        date(2024, 1, 10),  # Wed
+    ]
+    # Overnight headline at 20:00 PKT Mon Jan 8 (= 15:00 UTC Jan 8) -> before 08:00 PKT Tue Jan 9
+    # Post-cutoff headline at 08:01 PKT Tue Jan 9 (= 03:01 UTC Jan 9) -> rolls to Wed Jan 10
+    rows = [
+        _row(
+            gdelt_date="20240108150000",
+            title="OGDC announces major discovery after market close",
+            url="https://dawn.com/overnight",
+        ),
+        _row(
+            gdelt_date="20240109030100",
+            title="OGDC trading update after pre-open cutoff",
+            url="https://dawn.com/post-cutoff",
+        ),
+    ]
+    headlines = classify_and_deduplicate_rows(rows)
+    scores = {
+        compute_title_id("OGDC announces major discovery after market close"): 0.85,
+        compute_title_id("OGDC trading update after pre-open cutoff"): -0.75,
+    }
+    news_df = build_daily_news_features(
+        ticker="OGDC",
+        trading_days=trading_days,
+        headlines=headlines,
+        title_scores=scores,
+    )
+    # Price rows: row at feature_date = Mon Jan 8 predicts target_date = Tue Jan 9
+    price_df = pd.DataFrame(
+        [
+            {"feature_date": date(2024, 1, 8), "target_date": date(2024, 1, 9), "close": 120.0},
+            {"feature_date": date(2024, 1, 9), "target_date": date(2024, 1, 10), "close": 122.0},
+        ]
+    )
+    joined = join_news_to_price_rows(price_df, news_df)
+    row_predicting_tue = joined.loc[joined["target_date"] == date(2024, 1, 9)].iloc[0]
+    row_predicting_wed = joined.loc[joined["target_date"] == date(2024, 1, 10)].iloc[0]
+
+    # Row predicting Tue (prices from Mon) gets Mon overnight news (0.85), NOT Tue post-cutoff (-0.75)
+    assert row_predicting_tue["feature_date"] == date(2024, 1, 8)
+    assert row_predicting_tue["company_raw_count"] == 1
+    assert row_predicting_tue["company_mean_score"] == pytest.approx(0.85)
+
+    # Row predicting Wed (prices from Tue) gets Tue 08:01 PKT news (-0.75)
+    assert row_predicting_wed["feature_date"] == date(2024, 1, 9)
+    assert row_predicting_wed["company_raw_count"] == 1
+    assert row_predicting_wed["company_mean_score"] == pytest.approx(-0.75)
+
+    # Reject invalid price rows where feature_date >= target_date
+    bad_price_df = pd.DataFrame(
+        [{"feature_date": date(2024, 1, 9), "target_date": date(2024, 1, 9), "close": 122.0}]
+    )
+    with pytest.raises(ValueError, match="feature_date < target_date"):
+        join_news_to_price_rows(bad_price_df, news_df)
 
 
 def test_deduplication_keeps_earliest_timestamp_by_url_and_title():

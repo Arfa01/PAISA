@@ -1338,3 +1338,98 @@ export const newsSchema = z.object({
   ).max(100),
   note: text,
 });
+
+// Tree SHAP explanations (M-001 to M-004), served from verified XAI packs.
+const explanationRunId = z.string().regex(/^XAI-\d{8}-\d{6}-OGDC-tree-v1(?:-[a-z0-9][a-z0-9-]*)?$/);
+const treeModelId = z.enum(["M-001", "M-002", "M-003", "M-004"]);
+
+export const explanationRunListSchema = z.object({
+  runs: z.array(z.object({ run_id: explanationRunId })).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  default_run_id: explanationRunId.nullable(),
+  disclaimer: text,
+});
+
+const explanationFeatureSchema = z.object({
+  feature_name: text,
+  rank: integer.positive(),
+  mean_absolute_shap_value: nonNegativeFinite,
+  signed_mean_shap_value: finite,
+  share_of_total_absolute_attribution: probability,
+  positive_contribution_count: nonNegativeInteger,
+  negative_contribution_count: nonNegativeInteger,
+});
+
+export const explanationDetailSchema = z.object({
+  run_id: explanationRunId,
+  status: z.literal("PASS"),
+  integrity_status: z.literal("PASS"),
+  authentication_status: z.enum(["AUTHENTICATED", "NOT_AUTHENTICATED"]),
+  artifact_manifest_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  created_at: text,
+  shap_version: text,
+  ticker: text,
+  holdout_terminology: text,
+  sources: z.object({
+    model_training: text,
+    unified_comparison: text,
+    vertical_slice: text,
+  }),
+  row_count: integer.positive(),
+  target_dates: z.array(isoDate).min(1).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  models: z
+    .array(
+      z.object({
+        model_id: treeModelId,
+        registered_model_id: text,
+        algorithm: text,
+        expected_value: probability,
+        maximum_absolute_additivity_error: nonNegativeFinite,
+        additivity_tolerance: nonNegativeFinite,
+        features: z.array(explanationFeatureSchema).min(1).max(200),
+      }),
+    )
+    .length(4),
+  cross_model: z
+    .array(
+      z.object({
+        feature_name: text,
+        ranks: z.record(treeModelId, integer.positive()),
+        rank_range: nonNegativeInteger,
+      }),
+    )
+    .max(200),
+  limitations: z.array(text),
+  interpretation_policy: text,
+  disclaimer: text,
+});
+
+export const localExplanationSchema = z.object({
+  run_id: explanationRunId,
+  model_id: treeModelId,
+  registered_model_id: text,
+  algorithm: text,
+  feature_date: isoDate,
+  target_date: isoDate,
+  expected_value: probability,
+  probability_up: probability,
+  predicted_class: z.union([z.literal(0), z.literal(1)]),
+  actual_class: z.union([z.literal(0), z.literal(1)]),
+  additivity_error: finite,
+  contributions: z
+    .array(
+      z.object({
+        feature_name: text,
+        feature_value: finite,
+        shap_value: finite,
+        rank: integer.positive(),
+      }),
+    )
+    .min(1)
+    .max(200),
+  interpretation_policy: text,
+  disclaimer: text,
+});
+
+export type ExplanationRunList = z.infer<typeof explanationRunListSchema>;
+export type ExplanationDetail = z.infer<typeof explanationDetailSchema>;
+export type LocalExplanation = z.infer<typeof localExplanationSchema>;

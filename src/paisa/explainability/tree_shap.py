@@ -319,6 +319,94 @@ QUALITY_CHECKS = (
     "no_executable_model_payload",
     "forbidden_claim_policy",
 )
+_LEGACY_HOLDOUT_CHECK = "exact_184_date_holdout"
+
+ESTIMATOR_CLASSES: Mapping[str, str] = MappingProxyType(
+    {"random_forest": "RandomForestClassifier", "xgboost": "XGBClassifier"}
+)
+MODEL_CONTRACT_KEYS = (
+    "registered_model_id",
+    "algorithm",
+    "estimator_class",
+    "output_space",
+    "model_binary_sha256",
+    "model_manifest_sha256",
+    "comparison_prediction_sha256",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ExplainabilityAuthority:
+    """Identities and digests one explanation run is bound to.
+
+    The builder derives this from the validated input runs and the verifier
+    derives it from the pack's own checksum-bound contracts.  An explicit
+    authority (for example ``OCTOBER_2026_AUTHORITY``) additionally pins a
+    run to known values.  Optional fields are only enforced when pinned.
+    """
+
+    training_run_id: str
+    training_run_sha256: str
+    training_source_fingerprint: str
+    comparison_run_id: str
+    comparison_manifest_sha256: str
+    vertical_slice_run_id: str
+    vertical_slice_manifest_sha256: str
+    model_rows_sha256: str
+    holdout_rows_sha256: str
+    background_target_dates_sha256: str
+    row_count: int
+    models: Mapping[str, Mapping[str, str]]
+    split_manifest_sha256: str | None = None
+    date_alignment_sha256: str | None = None
+    transformed_holdout_sha256: str | None = None
+    transformed_background_sha256: str | None = None
+    feature_date_bounds: tuple[str, str] | None = None
+    target_date_bounds: tuple[str, str] | None = None
+    train_row_count: int | None = None
+
+
+OCTOBER_2026_AUTHORITY = ExplainabilityAuthority(
+    training_run_id=TRAINING_RUN_ID,
+    training_run_sha256=TRAINING_RUN_SHA256,
+    training_source_fingerprint=TRAINING_SOURCE_FINGERPRINT,
+    comparison_run_id=COMPARISON_RUN_ID,
+    comparison_manifest_sha256=COMPARISON_MANIFEST_SHA256,
+    vertical_slice_run_id=VERTICAL_SLICE_RUN_ID,
+    vertical_slice_manifest_sha256=VERTICAL_SLICE_MANIFEST_SHA256,
+    model_rows_sha256=MODEL_ROWS_SHA256,
+    holdout_rows_sha256=HOLDOUT_ROWS_SHA256,
+    background_target_dates_sha256=BACKGROUND_TARGET_DATES_SHA256,
+    row_count=ROW_COUNT,
+    models=MappingProxyType(
+        {
+            model_id: MappingProxyType(dict(contract))
+            for model_id, contract in EXPECTED_MODELS.items()
+        }
+    ),
+    split_manifest_sha256=SPLIT_MANIFEST_SHA256,
+    date_alignment_sha256=DATE_ALIGNMENT_SHA256,
+    transformed_holdout_sha256=TRANSFORMED_HOLDOUT_SHA256,
+    transformed_background_sha256=TRANSFORMED_BACKGROUND_SHA256,
+    feature_date_bounds=("2025-12-15", "2026-09-14"),
+    target_date_bounds=("2025-12-16", "2026-09-15"),
+    train_row_count=853,
+)
+
+
+def _quality_checks(row_count: int) -> tuple[str, ...]:
+    holdout_check = f"exact_{int(row_count)}_date_holdout"
+    return tuple(
+        holdout_check if check == _LEGACY_HOLDOUT_CHECK else check
+        for check in QUALITY_CHECKS
+    )
+
+
+def _check_sha256(value: object, *, field: str) -> str:
+    text = str(value)
+    if not _SHA256.fullmatch(text):
+        raise ValueError(f"{field} must be a lowercase SHA-256 digest")
+    return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,6 +417,7 @@ class SourceEvidence:
     comparison_manifest_sha256: str
     training_root: Path
     vertical_root: Path
+    vertical_manifest_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -649,24 +738,29 @@ def _validate_sources(
     comparison_run: str | Path,
     vertical_slice_run: str | Path,
     trusted_model_training_root: str | Path,
+    pins: ExplainabilityAuthority | None = None,
 ) -> SourceEvidence:
     training_root = _path_inside(
         Path(model_training_run),
         Path(trusted_model_training_root),
         field="Model-training run",
     )
-    if training_root.name != TRAINING_RUN_ID:
+    if pins is not None and training_root.name != pins.training_run_id:
         raise ValueError("Model-training run identity is not authoritative")
     training = validate_training_run_artifacts(
-        training_root, expected_run_id=TRAINING_RUN_ID
+        training_root, expected_run_id=training_root.name
     )
-    if training.run_manifest_sha256 != TRAINING_RUN_SHA256:
-        raise ValueError("Model-training integrity root is not authoritative")
-    if training.source_fingerprint != TRAINING_SOURCE_FINGERPRINT:
-        raise ValueError("Model-training source fingerprint is not authoritative")
-    if dict(training.model_ids) != {
-        model_id: contract["registered_model_id"]
-        for model_id, contract in EXPECTED_MODELS.items()
+    if pins is not None:
+        if training.run_manifest_sha256 != pins.training_run_sha256:
+            raise ValueError("Model-training integrity root is not authoritative")
+        if training.source_fingerprint != pins.training_source_fingerprint:
+            raise ValueError("Model-training source fingerprint is not authoritative")
+    model_ids = dict(training.model_ids)
+    if set(model_ids) != set(MODEL_ORDER):
+        raise ValueError("Training run does not contain the four expected model identities")
+    if pins is not None and model_ids != {
+        model_id: str(pins.models[model_id]["registered_model_id"])
+        for model_id in MODEL_ORDER
     }:
         raise ValueError("Training run does not contain the four expected model identities")
 
@@ -678,20 +772,21 @@ def _validate_sources(
     )
     comparison_root = comparison_candidate.resolve(strict=True)
     vertical_root = vertical_candidate.resolve(strict=True)
-    if comparison_root.name != COMPARISON_RUN_ID:
+    if pins is not None and comparison_root.name != pins.comparison_run_id:
         raise ValueError("Unified comparison identity is not authoritative")
-    if vertical_root.name != VERTICAL_SLICE_RUN_ID:
+    if pins is not None and vertical_root.name != pins.vertical_slice_run_id:
         raise ValueError("Vertical-slice identity is not authoritative")
     comparison_result = verify_unified_comparison_pack(comparison_root)
     if comparison_result.get("status") != "PASS":
         raise ValueError("Unified comparison pack did not verify PASS")
     comparison_sha = sha256_file(comparison_root / "manifest.json")
-    if comparison_sha != COMPARISON_MANIFEST_SHA256:
+    if pins is not None and comparison_sha != pins.comparison_manifest_sha256:
         raise ValueError("Unified comparison integrity root is not authoritative")
     vertical = validate_vertical_slice_artifacts(vertical_root)
-    if sha256_file(vertical_root / "manifest.json") != VERTICAL_SLICE_MANIFEST_SHA256:
+    vertical_sha = sha256_file(vertical_root / "manifest.json")
+    if pins is not None and vertical_sha != pins.vertical_slice_manifest_sha256:
         raise ValueError("Vertical-slice integrity root is not authoritative")
-    if vertical.directory.name != VERTICAL_SLICE_RUN_ID:
+    if vertical.directory.name != vertical_root.name:
         raise ValueError("Vertical-slice manifest identity is inconsistent")
     source_roots = _read_json(
         comparison_root / "source_roots.json", field="Comparison source roots"
@@ -704,12 +799,11 @@ def _validate_sources(
         for record in sources
         if isinstance(record, Mapping)
     }
+    # The comparison must have been built from exactly the training and
+    # vertical-slice runs supplied here, pinned or not.
     expected_bindings = {
-        "baseline_training": (TRAINING_RUN_ID, TRAINING_RUN_SHA256),
-        "baseline_vertical_slice": (
-            VERTICAL_SLICE_RUN_ID,
-            VERTICAL_SLICE_MANIFEST_SHA256,
-        ),
+        "baseline_training": (training_root.name, training.run_manifest_sha256),
+        "baseline_vertical_slice": (vertical_root.name, vertical_sha),
     }
     for role, (run_id, digest) in expected_bindings.items():
         record = source_by_role.get(role)
@@ -726,7 +820,48 @@ def _validate_sources(
         comparison_manifest_sha256=comparison_sha,
         training_root=training_root,
         vertical_root=vertical_root,
+        vertical_manifest_sha256=vertical_sha,
     )
+
+
+def _model_contracts(
+    evidence: SourceEvidence, pins: ExplainabilityAuthority | None
+) -> dict[str, dict[str, str]]:
+    """Derive each model's identity and digests from the verified inputs."""
+
+    contracts: dict[str, dict[str, str]] = {}
+    model_ids = dict(evidence.training.model_ids)
+    for variant_id in MODEL_ORDER:
+        registered_id = model_ids[variant_id]
+        manifest_path = evidence.training_root / "models" / registered_id / "manifest.json"
+        manifest = _read_json(manifest_path, field=f"{variant_id} model manifest")
+        algorithm = str(manifest.get("algorithm"))
+        if algorithm not in ESTIMATOR_CLASSES:
+            raise ValueError(f"{variant_id} algorithm is not a supported tree model")
+        prediction_path = (
+            evidence.comparison_root
+            / "evidence"
+            / "predictions"
+            / variant_id
+            / "predictions_all_splits.csv"
+        )
+        contract = {
+            "registered_model_id": registered_id,
+            "algorithm": algorithm,
+            "estimator_class": ESTIMATOR_CLASSES[algorithm],
+            "output_space": "probability",
+            "model_binary_sha256": _check_sha256(
+                manifest.get("artifact_sha256"), field=f"{variant_id} model binary digest"
+            ),
+            "model_manifest_sha256": sha256_file(manifest_path),
+            "comparison_prediction_sha256": sha256_file(prediction_path),
+        }
+        if pins is not None and contract != {
+            key: str(pins.models[variant_id][key]) for key in MODEL_CONTRACT_KEYS
+        }:
+            raise ValueError(f"{variant_id} model identity is not authoritative")
+        contracts[variant_id] = contract
+    return contracts
 
 
 def _assert_sources_unchanged(evidence: SourceEvidence) -> None:
@@ -737,14 +872,31 @@ def _assert_sources_unchanged(evidence: SourceEvidence) -> None:
     verify_unified_comparison_pack(evidence.comparison_root)
 
 
+def _read_pinned_bytes(
+    path: Path,
+    *,
+    field: str,
+    expected_sha256: str | None,
+    max_bytes: int = _MAX_ARTIFACT_FILE_BYTES,
+) -> bytes:
+    if expected_sha256 is not None:
+        return _read_verified_bytes(
+            path, field=field, expected_sha256=expected_sha256, max_bytes=max_bytes
+        )
+    payload, _ = _read_regular_bytes(path, field=field, max_bytes=max_bytes)
+    return payload
+
+
 def _load_holdout(
     evidence: SourceEvidence,
+    contracts: Mapping[str, Mapping[str, str]],
+    pins: ExplainabilityAuthority | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, pd.DataFrame], dict[str, Any]]:
     alignment = _decode_json_object(
-        _read_verified_bytes(
+        _read_pinned_bytes(
             evidence.comparison_root / "date_alignment.json",
             field="Comparison date alignment",
-            expected_sha256=DATE_ALIGNMENT_SHA256,
+            expected_sha256=None if pins is None else pins.date_alignment_sha256,
             max_bytes=_MAX_JSON_BYTES,
         ),
         field="Comparison date alignment",
@@ -755,13 +907,16 @@ def _load_holdout(
     common_keys = holdout.get("common_keys")
     if (
         holdout.get("terminology") != HOLDOUT_TERM
-        or holdout.get("common_count") != ROW_COUNT
         or not isinstance(common_keys, list)
-        or len(common_keys) != ROW_COUNT
+        or not common_keys
+        or holdout.get("common_count") != len(common_keys)
+        or (pins is not None and len(common_keys) != pins.row_count)
     ):
-        raise ValueError("Comparison does not declare the exact 184-row holdout")
-    if _canonical_json_sha256(common_keys) != HOLDOUT_ROWS_SHA256:
-        raise ValueError("Comparison holdout rows are not the authoritative 184 keys")
+        raise ValueError("Comparison does not declare a consistent holdout")
+    row_count = len(common_keys)
+    holdout_rows_sha256 = _canonical_json_sha256(common_keys)
+    if pins is not None and holdout_rows_sha256 != pins.holdout_rows_sha256:
+        raise ValueError("Comparison holdout rows are not the authoritative keys")
     key_frame = pd.DataFrame(common_keys)
     required_key_columns = ["ticker", "feature_date", "target_date", "actual_class"]
     if set(key_frame.columns) != set(required_key_columns):
@@ -775,20 +930,24 @@ def _load_holdout(
     target_dates = key_frame["target_date"].astype(str).tolist()
     if feature_dates != sorted(feature_dates) or target_dates != sorted(target_dates):
         raise ValueError("Explainability holdout dates must be chronological")
-    if feature_dates[0] != "2025-12-15" or feature_dates[-1] != "2026-09-14":
+    if pins is not None and pins.feature_date_bounds is not None and (
+        (feature_dates[0], feature_dates[-1]) != pins.feature_date_bounds
+    ):
         raise ValueError("Explainability feature-date coverage is invalid")
-    if target_dates[0] != "2025-12-16" or target_dates[-1] != "2026-09-15":
+    if pins is not None and pins.target_date_bounds is not None and (
+        (target_dates[0], target_dates[-1]) != pins.target_date_bounds
+    ):
         raise ValueError("Explainability target-date coverage is invalid")
 
     model_rows_path = evidence.training_root / "frozen_input" / "OGDC_model_rows.csv"
+    model_rows_bytes = _read_pinned_bytes(
+        model_rows_path,
+        field="Frozen modelling rows",
+        expected_sha256=None if pins is None else pins.model_rows_sha256,
+    )
+    model_rows_sha256 = hashlib.sha256(model_rows_bytes).hexdigest()
     model_rows = pd.read_csv(
-        io.BytesIO(
-            _read_verified_bytes(
-                model_rows_path,
-                field="Frozen modelling rows",
-                expected_sha256=MODEL_ROWS_SHA256,
-            )
-        ),
+        io.BytesIO(model_rows_bytes),
         dtype={"ticker": "string"},
     )
     model_rows["feature_date"] = model_rows["feature_date"].astype(str)
@@ -799,7 +958,7 @@ def _load_holdout(
     selected = indexed.loc[target_dates].reset_index(drop=True)
     if selected["feature_date"].tolist() != feature_dates:
         raise ValueError("Frozen feature dates disagree with the comparison")
-    if selected["ticker"].astype(str).tolist() != [TICKER] * ROW_COUNT:
+    if selected["ticker"].astype(str).tolist() != [TICKER] * row_count:
         raise ValueError("Frozen modelling rows contain a wrong ticker")
     if selected["target_next_day_up"].astype(int).tolist() != key_frame[
         "actual_class"
@@ -807,7 +966,8 @@ def _load_holdout(
         raise ValueError("Frozen actual classes disagree with the comparison")
 
     predictions: dict[str, pd.DataFrame] = {}
-    for variant_id, model_contract in EXPECTED_MODELS.items():
+    for variant_id in MODEL_ORDER:
+        model_contract = contracts[variant_id]
         path = (
             evidence.comparison_root
             / "evidence"
@@ -830,7 +990,7 @@ def _load_holdout(
         if any(value not in frame.index for value in target_dates):
             raise ValueError(f"{variant_id} predictions do not cover the full holdout")
         frame = frame.loc[target_dates].reset_index(drop=True)
-        if len(frame) != ROW_COUNT or frame["target_date"].tolist() != target_dates:
+        if len(frame) != row_count or frame["target_date"].tolist() != target_dates:
             raise ValueError(f"{variant_id} prediction dates are invalid")
         if frame["feature_date"].tolist() != feature_dates:
             raise ValueError(f"{variant_id} feature dates disagree with the holdout")
@@ -855,10 +1015,10 @@ def _load_holdout(
         predictions[variant_id] = frame
 
     split_manifest = _decode_json_object(
-        _read_verified_bytes(
+        _read_pinned_bytes(
             evidence.training_root / "split_manifest.json",
             field="Training split manifest",
-            expected_sha256=SPLIT_MANIFEST_SHA256,
+            expected_sha256=None if pins is None else pins.split_manifest_sha256,
             max_bytes=_MAX_JSON_BYTES,
         ),
         field="Training split manifest",
@@ -867,8 +1027,16 @@ def _load_holdout(
     if not isinstance(split_target_dates, Mapping):
         raise ValueError("Training split manifest target dates are missing")
     train_dates = split_target_dates.get("train")
-    if not isinstance(train_dates, list) or len(train_dates) != 853:
-        raise ValueError("Training background source must contain exactly 853 rows")
+    if not isinstance(train_dates, list) or len(train_dates) < BACKGROUND_ROW_COUNT:
+        raise ValueError("Training background source has too few rows")
+    if (
+        pins is not None
+        and pins.train_row_count is not None
+        and len(train_dates) != pins.train_row_count
+    ):
+        raise ValueError("Training background source row count is not authoritative")
+    if max(str(value) for value in train_dates) >= target_dates[0]:
+        raise ValueError("Training background rows must precede the holdout")
     train_dates = [str(value) for value in train_dates]
     if any(value not in indexed.index for value in train_dates):
         raise ValueError("Frozen modelling rows do not cover the training background")
@@ -879,12 +1047,20 @@ def _load_holdout(
     if len(set(background_indices.tolist())) != BACKGROUND_ROW_COUNT:
         raise ValueError("Deterministic background selection produced duplicate rows")
     background = train_rows.iloc[background_indices].reset_index(drop=True)
+    background_target_dates = background["target_date"].astype(str).tolist()
+    background_dates_sha256 = _canonical_json_sha256(background_target_dates)
+    if pins is not None and background_dates_sha256 != pins.background_target_dates_sha256:
+        raise ValueError("SHAP background dates are not authoritative")
 
     return selected, background, predictions, {
+        "row_count": row_count,
+        "holdout_rows_sha256": holdout_rows_sha256,
+        "model_rows_sha256": model_rows_sha256,
+        "background_target_dates_sha256": background_dates_sha256,
         "feature_dates": feature_dates,
         "target_dates": target_dates,
         "holdout_rows": common_keys,
-        "background_target_dates": background["target_date"].astype(str).tolist(),
+        "background_target_dates": background_target_dates,
         "background_policy": (
             "100 chronological training rows selected at evenly spaced deterministic "
             "indices; fitted preprocessing only"
@@ -925,8 +1101,12 @@ def _explain_model(
     model_rows: pd.DataFrame,
     background_rows: pd.DataFrame,
     predictions: pd.DataFrame,
+    contract: Mapping[str, str],
+    pins: ExplainabilityAuthority | None = None,
 ) -> ModelExplanation:
-    contract = EXPECTED_MODELS[variant_id]
+    row_count = len(model_rows)
+    if len(predictions) != row_count:
+        raise ValueError(f"{variant_id} prediction rows disagree with the holdout")
     if manifest.get("variant_id") != variant_id:
         raise ValueError(f"{variant_id} stable model ID is invalid")
     if manifest.get("model_id") != contract["registered_model_id"]:
@@ -975,13 +1155,17 @@ def _explain_model(
     if estimator_positive_index != positive_index:
         raise ValueError(f"{variant_id} fitted estimator class order is invalid")
     transformed = np.asarray(imputer.transform(raw_features), dtype=float)
-    if transformed.shape != (ROW_COUNT, len(feature_columns)):
+    if transformed.shape != (row_count, len(feature_columns)):
         raise ValueError(f"{variant_id} fitted preprocessing changed the feature shape")
     if not np.isfinite(transformed).all():
         raise ValueError(f"{variant_id} transformed feature matrix must be finite")
     transformed_frame = pd.DataFrame(transformed, columns=feature_columns)
     transformed_matrix_sha256 = _frame_sha256(transformed_frame)
-    if transformed_matrix_sha256 != TRANSFORMED_HOLDOUT_SHA256:
+    if (
+        pins is not None
+        and pins.transformed_holdout_sha256 is not None
+        and transformed_matrix_sha256 != pins.transformed_holdout_sha256
+    ):
         raise ValueError(f"{variant_id} transformed holdout fingerprint is invalid")
     background_features = background_rows.loc[:, feature_columns].copy()
     if "actual_class" in background_features or "target_next_day_up" in background_features:
@@ -996,11 +1180,15 @@ def _explain_model(
     background_matrix_sha256 = _frame_sha256(
         pd.DataFrame(transformed_background, columns=feature_columns)
     )
-    if background_matrix_sha256 != TRANSFORMED_BACKGROUND_SHA256:
+    if (
+        pins is not None
+        and pins.transformed_background_sha256 is not None
+        and background_matrix_sha256 != pins.transformed_background_sha256
+    ):
         raise ValueError(f"{variant_id} transformed background fingerprint is invalid")
 
     probabilities = np.asarray(pipeline.predict_proba(raw_features), dtype=float)
-    if probabilities.shape != (ROW_COUNT, 2) or not np.isfinite(probabilities).all():
+    if probabilities.shape != (row_count, 2) or not np.isfinite(probabilities).all():
         raise ValueError(f"{variant_id} model probabilities are invalid")
     stored_up = predictions["probability_up"].to_numpy(float)
     stored_down = predictions["probability_down"].to_numpy(float)
@@ -1037,7 +1225,7 @@ def _explain_model(
     raw_values = explainer.shap_values(transformed, check_additivity=True)
     shap_values = normalize_positive_class_shap(
         raw_values,
-        row_count=ROW_COUNT,
+        row_count=row_count,
         feature_count=len(feature_columns),
         class_index=positive_index,
     )
@@ -1060,7 +1248,7 @@ def _explain_model(
         )
 
     rows: list[dict[str, Any]] = []
-    for row_index in range(ROW_COUNT):
+    for row_index in range(row_count):
         order = sorted(
             range(len(feature_columns)),
             key=lambda index: (-abs(float(shap_values[row_index, index])), feature_columns[index]),
@@ -1121,7 +1309,7 @@ def _explain_model(
         "background_matrix_sha256": background_matrix_sha256,
         "shap_version": SHAP_PIN,
         "feature_count": len(feature_columns),
-        "row_count": ROW_COUNT,
+        "row_count": row_count,
         "additivity_tolerance": tolerance,
     }
     return ModelExplanation(
@@ -1137,6 +1325,19 @@ def _explain_model(
         local_rows=local,
         contract=contract_payload,
     )
+
+
+def _model_identity(frame: pd.DataFrame, model_id: str) -> dict[str, str]:
+    """Return the single registered identity a model's rows carry."""
+
+    rows = frame.loc[frame["model_id"] == model_id]
+    identity: dict[str, str] = {}
+    for column in ("registered_model_id", "algorithm", "output_space"):
+        values = rows[column].astype(str).drop_duplicates().tolist()
+        if len(values) != 1:
+            raise ValueError(f"{model_id} {column} must be one consistent value")
+        identity[column] = values[0]
+    return identity
 
 
 def _prediction_rows(local: pd.DataFrame) -> pd.DataFrame:
@@ -1329,10 +1530,14 @@ def compute_cross_model_rankings(global_frame: pd.DataFrame) -> pd.DataFrame:
 def _select_audit_rows(local: pd.DataFrame) -> pd.DataFrame:
     predictions = _prediction_rows(local)
     output: list[dict[str, Any]] = []
+    row_count = int((predictions["model_id"] == MODEL_ORDER[0]).sum())
     for model_id in MODEL_ORDER:
         rows = predictions.loc[predictions["model_id"] == model_id].copy()
-        if len(rows) != ROW_COUNT:
-            raise ValueError(f"{model_id} must have exactly 184 prediction rows")
+        if row_count == 0 or len(rows) != row_count:
+            raise ValueError(
+                f"{model_id} must have the same non-empty number of prediction rows"
+            )
+        identity = _model_identity(predictions, model_id)
         selectors: dict[str, tuple[pd.Series, str, bool]] = {
             "highest_confidence_class_1": (
                 rows["predicted_class"].astype(int) == 1,
@@ -1384,10 +1589,8 @@ def _select_audit_rows(local: pd.DataFrame) -> pd.DataFrame:
             base = {
                 "schema_version": SCHEMA_VERSION,
                 "model_id": model_id,
-                "registered_model_id": EXPECTED_MODELS[model_id][
-                    "registered_model_id"
-                ],
-                "algorithm": EXPECTED_MODELS[model_id]["algorithm"],
+                "registered_model_id": identity["registered_model_id"],
+                "algorithm": identity["algorithm"],
                 "category": category,
             }
             if candidates.empty:
@@ -1402,7 +1605,7 @@ def _select_audit_rows(local: pd.DataFrame) -> pd.DataFrame:
                         "actual_class": "",
                         "probability_up": "",
                         "probability_down": "",
-                        "output_space": EXPECTED_MODELS[model_id]["output_space"],
+                        "output_space": identity["output_space"],
                         "absolute_additivity_error": "",
                     }
                 )
@@ -1458,12 +1661,12 @@ def _rank_agreements(global_frame: pd.DataFrame) -> list[dict[str, Any]]:
                     "top_five_overlap": sorted(top_left & top_right),
                     "top_five_overlap_count": len(top_left & top_right),
                     "output_spaces": [
-                        EXPECTED_MODELS[left_id]["output_space"],
-                        EXPECTED_MODELS[right_id]["output_space"],
+                        _model_identity(global_frame, left_id)["output_space"],
+                        _model_identity(global_frame, right_id)["output_space"],
                     ],
                     "raw_magnitudes_directly_comparable": (
-                        EXPECTED_MODELS[left_id]["output_space"]
-                        == EXPECTED_MODELS[right_id]["output_space"]
+                        _model_identity(global_frame, left_id)["output_space"]
+                        == _model_identity(global_frame, right_id)["output_space"]
                     ),
                 }
             )
@@ -1550,9 +1753,7 @@ def _model_summary(
     return {
         "schema_version": SCHEMA_VERSION,
         "model_id": model_id,
-        "registered_model_id": EXPECTED_MODELS[model_id]["registered_model_id"],
-        "algorithm": EXPECTED_MODELS[model_id]["algorithm"],
-        "output_space": EXPECTED_MODELS[model_id]["output_space"],
+        **_model_identity(global_frame, model_id),
         "top_features_by_mean_absolute_attribution": feature_records(
             model_global, "mean_absolute_shap_value"
         ),
@@ -1585,10 +1786,10 @@ def _additivity_report(local: pd.DataFrame, contracts: Sequence[Mapping[str, Any
         models.append(
             {
                 "model_id": model_id,
-                "registered_model_id": EXPECTED_MODELS[model_id][
+                "registered_model_id": _model_identity(predictions, model_id)[
                     "registered_model_id"
                 ],
-                "output_space": EXPECTED_MODELS[model_id]["output_space"],
+                "output_space": _model_identity(predictions, model_id)["output_space"],
                 "mean_absolute_error": float(np.mean(absolute)),
                 "maximum_absolute_error": float(np.max(absolute)),
                 "row_count_passing_tolerance": int(np.count_nonzero(pass_mask)),
@@ -1609,6 +1810,8 @@ def _source_references(
     evidence: SourceEvidence,
     *,
     explanations: Sequence[ModelExplanation],
+    contracts: Mapping[str, Mapping[str, str]],
+    holdout_contract: Mapping[str, Any],
 ) -> dict[str, Any]:
     training_manifest = _read_json(
         evidence.training_root / "run_manifest.json", field="Training run manifest"
@@ -1631,7 +1834,7 @@ def _source_references(
             / "predictions_all_splits.csv"
         )
         prediction_sha256 = sha256_file(prediction_path)
-        expected = EXPECTED_MODELS[explanation.variant_id]
+        expected = contracts[explanation.variant_id]
         if prediction_sha256 != expected["comparison_prediction_sha256"]:
             raise ValueError(
                 f"{explanation.variant_id} comparison prediction fingerprint changed"
@@ -1656,23 +1859,23 @@ def _source_references(
         "sources": [
             {
                 "role": "model_training",
-                "run_id": TRAINING_RUN_ID,
+                "run_id": evidence.training_root.name,
                 "integrity_root_name": "run_manifest.json",
-                "integrity_root_sha256": TRAINING_RUN_SHA256,
+                "integrity_root_sha256": evidence.training.run_manifest_sha256,
                 "source_fingerprint": evidence.training.source_fingerprint,
-                "dataset_sha256": MODEL_ROWS_SHA256,
+                "dataset_sha256": holdout_contract["model_rows_sha256"],
             },
             {
                 "role": "unified_comparison",
-                "run_id": COMPARISON_RUN_ID,
+                "run_id": evidence.comparison_root.name,
                 "integrity_root_name": "manifest.json",
-                "integrity_root_sha256": COMPARISON_MANIFEST_SHA256,
+                "integrity_root_sha256": evidence.comparison_manifest_sha256,
             },
             {
                 "role": "vertical_slice",
-                "run_id": VERTICAL_SLICE_RUN_ID,
+                "run_id": evidence.vertical_root.name,
                 "integrity_root_name": "manifest.json",
-                "integrity_root_sha256": VERTICAL_SLICE_MANIFEST_SHA256,
+                "integrity_root_sha256": evidence.vertical_manifest_sha256,
             },
         ],
         "models": model_records,
@@ -1690,26 +1893,28 @@ def _feature_matrix_contract(
         "schema_version": SCHEMA_VERSION,
         "ticker": TICKER,
         "holdout_terminology": HOLDOUT_TERM,
-        "row_count": ROW_COUNT,
+        "row_count": holdout_contract["row_count"],
         "feature_date_count": len(holdout_contract["feature_dates"]),
         "target_date_count": len(holdout_contract["target_dates"]),
         "feature_dates": list(holdout_contract["feature_dates"]),
         "target_dates": list(holdout_contract["target_dates"]),
         "holdout_rows": list(holdout_contract["holdout_rows"]),
-        "holdout_rows_sha256": HOLDOUT_ROWS_SHA256,
+        "holdout_rows_sha256": holdout_contract["holdout_rows_sha256"],
         "feature_value_space": "output of the original fitted median imputer",
         "preprocessing_refit": False,
         "background_policy": holdout_contract["background_policy"],
         "background_target_dates": list(holdout_contract["background_target_dates"]),
-        "background_target_dates_sha256": BACKGROUND_TARGET_DATES_SHA256,
-        "source_dataset_sha256": MODEL_ROWS_SHA256,
+        "background_target_dates_sha256": holdout_contract[
+            "background_target_dates_sha256"
+        ],
+        "source_dataset_sha256": holdout_contract["model_rows_sha256"],
         "models": [
             {
                 "model_id": item.variant_id,
                 "registered_model_id": item.registered_model_id,
                 "ordered_feature_columns": list(item.feature_columns),
                 "feature_count": len(item.feature_columns),
-                "row_count": ROW_COUNT,
+                "row_count": holdout_contract["row_count"],
                 "transformed_matrix_sha256": item.transformed_matrix_sha256,
                 "target_columns_in_matrix": False,
                 "actual_class_in_matrix": False,
@@ -1728,6 +1933,8 @@ def _final_summary(
     additivity: Mapping[str, Any],
     audit: pd.DataFrame,
     agreements: list[dict[str, Any]],
+    contracts: Mapping[str, Mapping[str, str]],
+    row_count: int,
 ) -> dict[str, Any]:
     model_records: list[dict[str, Any]] = []
     additivity_by_model = {
@@ -1741,12 +1948,10 @@ def _final_summary(
         model_records.append(
             {
                 "model_id": model_id,
-                "registered_model_id": EXPECTED_MODELS[model_id][
-                    "registered_model_id"
-                ],
-                "algorithm": EXPECTED_MODELS[model_id]["algorithm"],
-                "output_space": EXPECTED_MODELS[model_id]["output_space"],
-                "row_count": ROW_COUNT,
+                "registered_model_id": contracts[model_id]["registered_model_id"],
+                "algorithm": contracts[model_id]["algorithm"],
+                "output_space": contracts[model_id]["output_space"],
+                "row_count": row_count,
                 "feature_count": int(len(top)),
                 "maximum_absolute_additivity_error": additivity_by_model[model_id][
                     "maximum_absolute_error"
@@ -1797,7 +2002,7 @@ def _final_summary(
             "averaged into a universal importance score."
         ),
         "limitations": [
-            "The 184 dates are a previously exposed shared project holdout, not a fresh independent evaluation.",
+            f"The {row_count} dates are a previously exposed shared project holdout, not a fresh independent evaluation.",
             "Attributions describe fitted-model behavior and do not establish economic causality.",
             "Evidence covers one stock, one period, one feature family, and four fitted tree configurations.",
             "Feature importance does not establish profitability or future performance.",
@@ -2167,8 +2372,14 @@ def build_tree_shap_explainability(
     run_id: str | None = None,
     trusted_model_training_root: str | Path | None = None,
     create_zip: bool = True,
+    authority: ExplainabilityAuthority | None = None,
 ) -> dict[str, Any]:
-    """Build and atomically publish one immutable four-model SHAP evidence pack."""
+    """Build and atomically publish one immutable four-model SHAP evidence pack.
+
+    Source identities and digests are derived from the supplied, validated
+    runs.  Pass ``authority`` (for example ``OCTOBER_2026_AUTHORITY``) to also
+    require that the inputs match a pinned set of runs.
+    """
 
     resolved_run_id = _safe_run_id(run_id or make_explainability_run_id())
     repo_root = Path(__file__).resolve().parents[3]
@@ -2184,7 +2395,9 @@ def build_tree_shap_explainability(
         comparison_run=comparison_run,
         vertical_slice_run=vertical_slice_run,
         trusted_model_training_root=trusted_root,
+        pins=authority,
     )
+    model_contracts = _model_contracts(sources, authority)
     output_candidate = reject_symlink_components(
         Path(output_dir), label="Explainability output root"
     )
@@ -2218,12 +2431,13 @@ def build_tree_shap_explainability(
     zip_sha256: str | None = None
     try:
         model_rows, background_rows, prediction_frames, holdout_contract = _load_holdout(
-            sources
+            sources, model_contracts, authority
         )
+        row_count = int(holdout_contract["row_count"])
         explanations: list[ModelExplanation] = []
         model_root = sources.training_root / "models"
         for variant_id in MODEL_ORDER:
-            expected_model = EXPECTED_MODELS[variant_id]
+            expected_model = model_contracts[variant_id]
             registered_id = expected_model["registered_model_id"]
             model_directory = model_root / registered_id
             pipeline, manifest = load_model_artifact(
@@ -2240,6 +2454,8 @@ def build_tree_shap_explainability(
                     model_rows=model_rows,
                     background_rows=background_rows,
                     predictions=prediction_frames[variant_id],
+                    contract=expected_model,
+                    pins=authority,
                 )
             )
             assert_training_run_artifacts_unchanged(sources.training)
@@ -2268,7 +2484,12 @@ def build_tree_shap_explainability(
         _write_csv(cross_frame, stage_dir / "cross_model_feature_rankings.csv")
         _write_csv(audit, stage_dir / "audit_sample.csv")
         write_json(
-            _source_references(sources, explanations=explanations),
+            _source_references(
+                sources,
+                explanations=explanations,
+                contracts=model_contracts,
+                holdout_contract=holdout_contract,
+            ),
             stage_dir / "source_run_references.json",
         )
         write_json(
@@ -2315,7 +2536,8 @@ def build_tree_shap_explainability(
                 "schema_version": SCHEMA_VERSION,
                 "status": "PASS",
                 "checks": [
-                    {"check": check, "status": "PASS"} for check in QUALITY_CHECKS
+                    {"check": check, "status": "PASS"}
+                    for check in _quality_checks(row_count)
                 ],
                 "disclaimer": ACADEMIC_DISCLAIMER,
             },
@@ -2328,6 +2550,8 @@ def build_tree_shap_explainability(
             additivity=additivity,
             audit=audit,
             agreements=agreements,
+            contracts=model_contracts,
+            row_count=row_count,
         )
         write_json(final_summary, stage_dir / "final_summary.json")
         provenance = code_provenance(repo_root)
@@ -2344,7 +2568,7 @@ def build_tree_shap_explainability(
                 "holdout_terminology": HOLDOUT_TERM,
                 "model_ids": list(MODEL_ORDER),
                 "registered_model_ids": [
-                    EXPECTED_MODELS[model_id]["registered_model_id"]
+                    model_contracts[model_id]["registered_model_id"]
                     for model_id in MODEL_ORDER
                 ],
                 "package_versions": versions,
@@ -2362,7 +2586,7 @@ def build_tree_shap_explainability(
         _write_artifact_manifest(stage_dir, run_id=resolved_run_id)
         _make_tree_private(stage_dir)
         _assert_portable_content(stage_dir)
-        staged_result = verify_explainability_pack(stage_dir)
+        staged_result = verify_explainability_pack(stage_dir, authority=authority)
         if staged_result["status"] != "PASS":  # pragma: no cover - defensive
             raise ValueError("Staged explainability pack did not verify PASS")
 
@@ -2376,12 +2600,12 @@ def build_tree_shap_explainability(
             staged_zip.chmod(0o600)
             staged_sidecar.chmod(0o600)
             zipped = verify_explainability_pack(
-                staged_zip, checksum=staged_sidecar
+                staged_zip, checksum=staged_sidecar, authority=authority
             )
             if zipped["status"] != "PASS":  # pragma: no cover - defensive
                 raise ValueError("Staged explainability ZIP did not verify PASS")
             bound = verify_explainability_pack(
-                stage_dir, checksum=staged_sidecar
+                stage_dir, checksum=staged_sidecar, authority=authority
             )
             if bound["status"] != "PASS":  # pragma: no cover - defensive
                 raise ValueError(
@@ -2394,9 +2618,11 @@ def build_tree_shap_explainability(
         # Source revalidation remains the final expensive operation before
         # exclusive publication.
         if create_zip:
-            verify_explainability_pack(stage_dir, checksum=staged_sidecar)
+            verify_explainability_pack(
+                stage_dir, checksum=staged_sidecar, authority=authority
+            )
         else:
-            verify_explainability_pack(stage_dir)
+            verify_explainability_pack(stage_dir, authority=authority)
         publish_targets = (final_dir, final_zip, final_sidecar)
         if any(os.path.lexists(target) for target in publish_targets):
             raise FileExistsError("Explainability output appeared during staging")
@@ -2541,7 +2767,93 @@ def _semantic_equal(actual: Any, expected: Any, *, label: str) -> None:
     raise TypeError(f"Unsupported semantic comparison type: {type(expected)!r}")
 
 
-def _validate_source_references(payload: Mapping[str, Any]) -> None:
+def _authority_from_pack(
+    source_references: Mapping[str, Any],
+    feature_contract: Mapping[str, Any],
+) -> ExplainabilityAuthority:
+    """Read the identities a pack declares in its checksum-bound contracts.
+
+    This makes the pack internally self-consistent, not authentic: that still
+    needs the official allowlist or a caller-supplied manifest digest.
+    """
+
+    try:
+        sources = {str(record["role"]): record for record in source_references["sources"]}
+        training = sources["model_training"]
+        comparison = sources["unified_comparison"]
+        vertical = sources["vertical_slice"]
+        models: dict[str, Mapping[str, str]] = {}
+        for record in source_references["models"]:
+            model_id = str(record["model_id"])
+            algorithm = str(record["algorithm"])
+            if algorithm not in ESTIMATOR_CLASSES or model_id in models:
+                raise ValueError("Explainability source model list is invalid")
+            models[model_id] = MappingProxyType(
+                {
+                    "registered_model_id": str(record["registered_model_id"]),
+                    "algorithm": algorithm,
+                    "estimator_class": ESTIMATOR_CLASSES[algorithm],
+                    "output_space": "probability",
+                    "model_binary_sha256": _check_sha256(
+                        record["model_binary_sha256"], field=f"{model_id} binary digest"
+                    ),
+                    "model_manifest_sha256": _check_sha256(
+                        record["model_manifest_sha256"],
+                        field=f"{model_id} manifest digest",
+                    ),
+                    "comparison_prediction_sha256": _check_sha256(
+                        record["comparison_prediction_sha256"],
+                        field=f"{model_id} prediction digest",
+                    ),
+                }
+            )
+        if tuple(models) != MODEL_ORDER:
+            raise ValueError("Explainability source model list is invalid")
+        row_count = feature_contract["row_count"]
+        if type(row_count) is not int or row_count <= 0:
+            raise ValueError("Explainability row count is invalid")
+        identities = [
+            training["run_id"],
+            comparison["run_id"],
+            vertical["run_id"],
+            training["source_fingerprint"],
+        ]
+        if any(not isinstance(value, str) or not value for value in identities):
+            raise ValueError("Explainability source identities are invalid")
+        return ExplainabilityAuthority(
+            training_run_id=training["run_id"],
+            training_run_sha256=_check_sha256(
+                training["integrity_root_sha256"], field="Training integrity root"
+            ),
+            training_source_fingerprint=training["source_fingerprint"],
+            comparison_run_id=comparison["run_id"],
+            comparison_manifest_sha256=_check_sha256(
+                comparison["integrity_root_sha256"], field="Comparison integrity root"
+            ),
+            vertical_slice_run_id=vertical["run_id"],
+            vertical_slice_manifest_sha256=_check_sha256(
+                vertical["integrity_root_sha256"], field="Vertical-slice integrity root"
+            ),
+            model_rows_sha256=_check_sha256(
+                training["dataset_sha256"], field="Model rows digest"
+            ),
+            holdout_rows_sha256=_check_sha256(
+                feature_contract["holdout_rows_sha256"], field="Holdout rows digest"
+            ),
+            background_target_dates_sha256=_check_sha256(
+                feature_contract["background_target_dates_sha256"],
+                field="Background dates digest",
+            ),
+            row_count=row_count,
+            models=MappingProxyType(models),
+        )
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("Explainability contracts do not declare their sources") from exc
+
+
+def _validate_source_references(
+    payload: Mapping[str, Any], auth: ExplainabilityAuthority
+) -> None:
     if set(payload) != {
         "schema_version",
         "sources",
@@ -2560,11 +2872,14 @@ def _validate_source_references(payload: Mapping[str, Any]) -> None:
     if not isinstance(sources, list) or len(sources) != 3:
         raise ValueError("Source references must contain exactly three sources")
     expected_sources = {
-        "model_training": (TRAINING_RUN_ID, TRAINING_RUN_SHA256),
-        "unified_comparison": (COMPARISON_RUN_ID, COMPARISON_MANIFEST_SHA256),
+        "model_training": (auth.training_run_id, auth.training_run_sha256),
+        "unified_comparison": (
+            auth.comparison_run_id,
+            auth.comparison_manifest_sha256,
+        ),
         "vertical_slice": (
-            VERTICAL_SLICE_RUN_ID,
-            VERTICAL_SLICE_MANIFEST_SHA256,
+            auth.vertical_slice_run_id,
+            auth.vertical_slice_manifest_sha256,
         ),
     }
     roles = [str(record.get("role")) for record in sources if isinstance(record, Mapping)]
@@ -2594,8 +2909,8 @@ def _validate_source_references(payload: Mapping[str, Any]) -> None:
                 raise ValueError("Model-training source reference schema is invalid")
             if (
                 record.get("integrity_root_name") != "run_manifest.json"
-                or record.get("source_fingerprint") != TRAINING_SOURCE_FINGERPRINT
-                or record.get("dataset_sha256") != MODEL_ROWS_SHA256
+                or record.get("source_fingerprint") != auth.training_source_fingerprint
+                or record.get("dataset_sha256") != auth.model_rows_sha256
             ):
                 raise ValueError("Source dataset fingerprint is not authoritative")
         elif set(record) != {
@@ -2623,7 +2938,7 @@ def _validate_source_references(payload: Mapping[str, Any]) -> None:
         }:
             raise ValueError("Source model reference schema is invalid")
         model_id = str(record["model_id"])
-        expected = EXPECTED_MODELS[model_id]
+        expected = auth.models[model_id]
         if (
             record.get("registered_model_id") != expected["registered_model_id"]
             or record.get("algorithm") != expected["algorithm"]
@@ -2635,7 +2950,9 @@ def _validate_source_references(payload: Mapping[str, Any]) -> None:
             raise ValueError(f"{model_id} source-model fingerprint is invalid")
 
 
-def _validate_feature_contract(payload: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+def _validate_feature_contract(
+    payload: Mapping[str, Any], auth: ExplainabilityAuthority
+) -> dict[str, tuple[str, ...]]:
     required = {
         "schema_version",
         "ticker",
@@ -2664,12 +2981,12 @@ def _validate_feature_contract(payload: Mapping[str, Any]) -> dict[str, tuple[st
         payload["schema_version"] != SCHEMA_VERSION
         or payload["ticker"] != TICKER
         or payload["holdout_terminology"] != HOLDOUT_TERM
-        or payload["row_count"] != ROW_COUNT
-        or payload["feature_date_count"] != ROW_COUNT
-        or payload["target_date_count"] != ROW_COUNT
+        or payload["row_count"] != auth.row_count
+        or payload["feature_date_count"] != auth.row_count
+        or payload["target_date_count"] != auth.row_count
         or payload["preprocessing_refit"] is not False
-        or payload["source_dataset_sha256"] != MODEL_ROWS_SHA256
-        or payload["holdout_rows_sha256"] != HOLDOUT_ROWS_SHA256
+        or payload["source_dataset_sha256"] != auth.model_rows_sha256
+        or payload["holdout_rows_sha256"] != auth.holdout_rows_sha256
         or payload["feature_value_space"]
         != "output of the original fitted median imputer"
         or payload["background_policy"]
@@ -2680,20 +2997,21 @@ def _validate_feature_contract(payload: Mapping[str, Any]) -> dict[str, tuple[st
         or not isinstance(feature_dates, list)
         or not isinstance(target_dates, list)
         or not isinstance(holdout_rows, list)
-        or len(feature_dates) != ROW_COUNT
-        or len(target_dates) != ROW_COUNT
-        or len(holdout_rows) != ROW_COUNT
+        or len(feature_dates) != auth.row_count
+        or len(target_dates) != auth.row_count
+        or len(holdout_rows) != auth.row_count
     ):
         raise ValueError("Feature-matrix holdout contract is invalid")
-    if _canonical_json_sha256(holdout_rows) != HOLDOUT_ROWS_SHA256:
+    if _canonical_json_sha256(holdout_rows) != auth.holdout_rows_sha256:
         raise ValueError("Feature-matrix rows do not match the authoritative holdout")
     if feature_dates != sorted(feature_dates) or target_dates != sorted(target_dates):
         raise ValueError("Feature-matrix dates must be chronological")
     if (
-        feature_dates[0] != "2025-12-15"
-        or feature_dates[-1] != "2026-09-14"
-        or target_dates[0] != "2025-12-16"
-        or target_dates[-1] != "2026-09-15"
+        auth.feature_date_bounds is not None
+        and (feature_dates[0], feature_dates[-1]) != auth.feature_date_bounds
+    ) or (
+        auth.target_date_bounds is not None
+        and (target_dates[0], target_dates[-1]) != auth.target_date_bounds
     ):
         raise ValueError("Feature-matrix date boundaries are invalid")
     for index, row in enumerate(holdout_rows):
@@ -2719,9 +3037,9 @@ def _validate_feature_contract(payload: Mapping[str, Any]) -> dict[str, tuple[st
         or len(set(background_dates)) != BACKGROUND_ROW_COUNT
         or any(value >= target_dates[0] for value in background_dates)
         or payload["background_target_dates_sha256"]
-        != BACKGROUND_TARGET_DATES_SHA256
+        != auth.background_target_dates_sha256
         or _canonical_json_sha256(background_dates)
-        != BACKGROUND_TARGET_DATES_SHA256
+        != auth.background_target_dates_sha256
     ):
         raise ValueError("SHAP background dates are not a deterministic training subset")
     models = payload["models"]
@@ -2748,15 +3066,20 @@ def _validate_feature_contract(payload: Mapping[str, Any]) -> dict[str, tuple[st
         model_id = str(record["model_id"])
         columns = tuple(validate_feature_columns(record.get("ordered_feature_columns", [])))
         if (
-            record.get("registered_model_id")
-            != EXPECTED_MODELS[model_id]["registered_model_id"]
+            model_id not in auth.models
+            or record.get("registered_model_id")
+            != auth.models[model_id]["registered_model_id"]
             or record.get("feature_count") != len(columns)
-            or record.get("row_count") != ROW_COUNT
+            or record.get("row_count") != auth.row_count
             or record.get("target_columns_in_matrix") is not False
             or record.get("actual_class_in_matrix") is not False
             or record.get("future_values_in_matrix") is not False
-            or record.get("transformed_matrix_sha256")
-            != TRANSFORMED_HOLDOUT_SHA256
+            or not _SHA256.fullmatch(str(record.get("transformed_matrix_sha256")))
+            or (
+                auth.transformed_holdout_sha256 is not None
+                and record.get("transformed_matrix_sha256")
+                != auth.transformed_holdout_sha256
+            )
             or set(columns) & FORBIDDEN_FEATURE_NAMES
             or any(name.startswith(("target_", "next_")) for name in columns)
             or columns != EXPECTED_FEATURE_COLUMNS
@@ -2766,7 +3089,9 @@ def _validate_feature_contract(payload: Mapping[str, Any]) -> dict[str, tuple[st
     return columns_by_model
 
 
-def _validate_explainer_contract(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _validate_explainer_contract(
+    payload: Mapping[str, Any], auth: ExplainabilityAuthority
+) -> list[dict[str, Any]]:
     if set(payload) != {"schema_version", "models", "output_space_rule"}:
         raise ValueError("Explainer contract schema is invalid")
     models = payload["models"]
@@ -2784,7 +3109,7 @@ def _validate_explainer_contract(payload: Mapping[str, Any]) -> list[dict[str, A
         raise ValueError("Explainer contract model order is invalid")
     for record in models:
         model_id = str(record["model_id"])
-        expected = EXPECTED_MODELS[model_id]
+        expected = auth.models[model_id]
         required = {
             "schema_version",
             "model_id",
@@ -2824,12 +3149,16 @@ def _validate_explainer_contract(payload: Mapping[str, Any]) -> list[dict[str, A
             )
             or record["background_row_count"] != BACKGROUND_ROW_COUNT
             or record["shap_version"] != SHAP_PIN
-            or record["row_count"] != ROW_COUNT
+            or record["row_count"] != auth.row_count
             or record["feature_count"] != len(EXPECTED_FEATURE_COLUMNS)
             or float(record["additivity_tolerance"])
             != ADDITIVITY_TOLERANCES[expected["algorithm"]]
-            or record["background_matrix_sha256"]
-            != TRANSFORMED_BACKGROUND_SHA256
+            or not _SHA256.fullmatch(str(record["background_matrix_sha256"]))
+            or (
+                auth.transformed_background_sha256 is not None
+                and record["background_matrix_sha256"]
+                != auth.transformed_background_sha256
+            )
             or not math.isfinite(float(record["expected_value"]))
             or not 0 <= float(record["expected_value"]) <= 1
         ):
@@ -2843,6 +3172,7 @@ def _read_and_validate_local(
     columns_by_model: Mapping[str, tuple[str, ...]],
     feature_contract: Mapping[str, Any],
     explainer_contracts: Sequence[Mapping[str, Any]],
+    auth: ExplainabilityAuthority,
 ) -> pd.DataFrame:
     holdout_rows = feature_contract["holdout_rows"]
     feature_dates = [str(row["feature_date"]) for row in holdout_rows]
@@ -2868,11 +3198,13 @@ def _read_and_validate_local(
     }
     for model_id in MODEL_ORDER:
         path = pack_root / "local_explanations" / f"{model_id}.csv"
-        frame = pd.read_csv(path, keep_default_na=False)
+        frame = pd.read_csv(
+            path, keep_default_na=False, float_precision="round_trip"
+        )
         if tuple(frame.columns) != LOCAL_COLUMNS:
             raise ValueError(f"{model_id} local explanation columns are invalid")
         feature_columns = columns_by_model[model_id]
-        expected_count = ROW_COUNT * len(feature_columns)
+        expected_count = auth.row_count * len(feature_columns)
         if len(frame) != expected_count:
             raise ValueError(f"{model_id} local explanation row count is invalid")
         if frame.duplicated(
@@ -2883,9 +3215,9 @@ def _read_and_validate_local(
             set(frame["schema_version"].astype(str)) != {SCHEMA_VERSION}
             or set(frame["model_id"].astype(str)) != {model_id}
             or set(frame["registered_model_id"].astype(str))
-            != {EXPECTED_MODELS[model_id]["registered_model_id"]}
+            != {auth.models[model_id]["registered_model_id"]}
             or set(frame["algorithm"].astype(str))
-            != {EXPECTED_MODELS[model_id]["algorithm"]}
+            != {auth.models[model_id]["algorithm"]}
             or set(frame["ticker"].astype(str)) != {TICKER}
             or set(frame["output_space"].astype(str)) != {"probability"}
         ):
@@ -2983,7 +3315,9 @@ def _read_and_validate_local(
     return pd.concat(frames, ignore_index=True)
 
 
-def _verify_pack_directory(pack_root: Path) -> dict[str, Any]:
+def _verify_pack_directory(
+    pack_root: Path, authority: ExplainabilityAuthority | None = None
+) -> dict[str, Any]:
     if pack_root.is_symlink() or not pack_root.is_dir():
         raise ValueError("Explainability pack must be a real directory")
     all_files = _regular_files(pack_root)
@@ -3051,15 +3385,21 @@ def _verify_pack_directory(pack_root: Path) -> dict[str, Any]:
     source_references = _read_json(
         pack_root / "source_run_references.json", field="Source run references"
     )
-    _validate_source_references(source_references)
     feature_contract = _read_json(
         pack_root / "feature_matrix_contract.json", field="Feature matrix contract"
     )
-    columns_by_model = _validate_feature_contract(feature_contract)
+    if authority is not None:
+        auth = authority
+    elif run_id in OFFICIAL_EXPLAINABILITY_PACKS:
+        auth = OCTOBER_2026_AUTHORITY
+    else:
+        auth = _authority_from_pack(source_references, feature_contract)
+    _validate_source_references(source_references, auth)
+    columns_by_model = _validate_feature_contract(feature_contract, auth)
     explainer_payload = _read_json(
         pack_root / "explainer_contract.json", field="Explainer contract"
     )
-    explainer_contracts = _validate_explainer_contract(explainer_payload)
+    explainer_contracts = _validate_explainer_contract(explainer_payload, auth)
     for contract in explainer_contracts:
         model_id = str(contract["model_id"])
         if int(contract["feature_count"]) != len(columns_by_model[model_id]):
@@ -3070,6 +3410,7 @@ def _verify_pack_directory(pack_root: Path) -> dict[str, Any]:
         columns_by_model=columns_by_model,
         feature_contract=feature_contract,
         explainer_contracts=explainer_contracts,
+        auth=auth,
     )
     expected_global = compute_global_importance(local)
     actual_global = pd.read_csv(pack_root / "global_feature_importance.csv")
@@ -3179,7 +3520,7 @@ def _verify_pack_directory(pack_root: Path) -> dict[str, Any]:
         or run_manifest.get("holdout_terminology") != HOLDOUT_TERM
         or run_manifest.get("model_ids") != list(MODEL_ORDER)
         or run_manifest.get("registered_model_ids")
-        != [EXPECTED_MODELS[model_id]["registered_model_id"] for model_id in MODEL_ORDER]
+        != [auth.models[model_id]["registered_model_id"] for model_id in MODEL_ORDER]
         or not isinstance(package_versions, Mapping)
         or set(package_versions) != set(PACKAGE_VERSION_KEYS)
         or any(
@@ -3223,6 +3564,8 @@ def _verify_pack_directory(pack_root: Path) -> dict[str, Any]:
         additivity=expected_additivity,
         audit=expected_audit,
         agreements=agreements,
+        contracts=auth.models,
+        row_count=auth.row_count,
     )
     actual_final = _read_json(
         pack_root / "final_summary.json", field="Explainability final summary"
@@ -3236,7 +3579,10 @@ def _verify_pack_directory(pack_root: Path) -> dict[str, Any]:
         or quality.get("disclaimer") != ACADEMIC_DISCLAIMER
         or not isinstance(quality.get("checks"), list)
         or quality["checks"]
-        != [{"check": check, "status": "PASS"} for check in QUALITY_CHECKS]
+        != [
+            {"check": check, "status": "PASS"}
+            for check in _quality_checks(auth.row_count)
+        ]
     ):
         raise ValueError("Explainability quality report is invalid")
     return {
@@ -3244,7 +3590,7 @@ def _verify_pack_directory(pack_root: Path) -> dict[str, Any]:
         "run_id": run_id,
         "verified_file_count": len(complete_files),
         "models": list(MODEL_ORDER),
-        "row_count_per_model": ROW_COUNT,
+        "row_count_per_model": auth.row_count,
         "shap_version": SHAP_PIN,
         "artifact_manifest_sha256": artifact_manifest_sha256,
         "disclaimer": ACADEMIC_DISCLAIMER,
@@ -3490,7 +3836,10 @@ def _assert_file_identity(
 
 
 def _verify_zip_archive(
-    zip_path: Path, *, expected_sha256: str
+    zip_path: Path,
+    *,
+    expected_sha256: str,
+    authority: ExplainabilityAuthority | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     payload, identity = _read_regular_bytes(
         zip_path,
@@ -3527,7 +3876,7 @@ def _verify_zip_archive(
                     ) as target:
                         shutil.copyfileobj(source, target)
                 pack_root = temp_root / run_id
-                result = _verify_pack_directory(pack_root)
+                result = _verify_pack_directory(pack_root, authority)
                 expected_names = [
                     f"{run_id}/{relative}"
                     for relative in sorted(_regular_files(pack_root))
@@ -3623,6 +3972,7 @@ def verify_explainability_pack(
     checksum: str | Path | None = None,
     expected_manifest_sha256: str | None = None,
     require_authenticated: bool = False,
+    authority: ExplainabilityAuthority | None = None,
 ) -> dict[str, Any]:
     """Verify integrity and, when anchored, authenticity entirely offline.
 
@@ -3660,7 +4010,7 @@ def verify_explainability_pack(
             snapshot, directory_content, root_identity = _snapshot_pack_directory(
                 resolved, snapshot_parent
             )
-            result = _verify_pack_directory(snapshot)
+            result = _verify_pack_directory(snapshot, authority)
             if checksum is not None:
                 sibling_zip = resolved.parent / f"{resolved.name}.zip"
                 checksum_path = reject_symlink_components(
@@ -3671,7 +4021,7 @@ def verify_explainability_pack(
                     checksum_path, zip_path=sibling_zip
                 )
                 zip_result, zip_content = _verify_zip_archive(
-                    sibling_zip, expected_sha256=zip_sha256
+                    sibling_zip, expected_sha256=zip_sha256, authority=authority
                 )
                 if zip_result["run_id"] != result["run_id"]:
                     raise ValueError("Directory and ZIP explainability run IDs disagree")
@@ -3697,7 +4047,7 @@ def verify_explainability_pack(
         ).resolve(strict=True)
         zip_sha256 = _read_checksum_sidecar(checksum_path, zip_path=resolved)
         result, _ = _verify_zip_archive(
-            resolved, expected_sha256=zip_sha256
+            resolved, expected_sha256=zip_sha256, authority=authority
         )
     else:
         raise ValueError("Pack must be an explainability directory or .zip file")
@@ -3777,8 +4127,10 @@ __all__ = [
     "ADDITIVITY_TOLERANCES",
     "ARTIFACT_TYPE",
     "EXPECTED_MODELS",
+    "ExplainabilityAuthority",
     "HOLDOUT_TERM",
     "MODEL_ORDER",
+    "OCTOBER_2026_AUTHORITY",
     "OFFICIAL_EXPLAINABILITY_PACKS",
     "ROW_COUNT",
     "SHAP_PIN",

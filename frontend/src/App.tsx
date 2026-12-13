@@ -12,6 +12,7 @@ import type {
   VerticalSliceListResponse,
 } from "./api/types";
 import { ExperimentView } from "./components/ExperimentView";
+import { ExplanationsView } from "./components/ExplanationsView";
 import { HistoricalView } from "./components/HistoricalView";
 import { ModelComparisonView } from "./components/ModelComparisonView";
 import { OverviewView } from "./components/OverviewView";
@@ -26,6 +27,7 @@ type ViewId =
   | "overview"
   | "predict"
   | "unified"
+  | "explanations"
   | "history"
   | "models"
   | "portfolios"
@@ -36,11 +38,12 @@ const NAVIGATION: Array<{ id: ViewId; label: string; short: string }> = [
   { id: "overview", label: "Overview", short: "01" },
   { id: "predict", label: "Prediction", short: "02" },
   { id: "unified", label: "Unified comparison", short: "03" },
-  { id: "history", label: "Historical OGDC", short: "04" },
-  { id: "models", label: "Model comparison", short: "05" },
-  { id: "portfolios", label: "Portfolio comparison", short: "06" },
-  { id: "experiment", label: "Experiment detail", short: "07" },
-  { id: "provenance", label: "Data & limitations", short: "08" },
+  { id: "explanations", label: "Explanations (SHAP)", short: "04" },
+  { id: "history", label: "Historical OGDC", short: "05" },
+  { id: "models", label: "Model comparison", short: "06" },
+  { id: "portfolios", label: "Portfolio comparison", short: "07" },
+  { id: "experiment", label: "Experiment detail", short: "08" },
+  { id: "provenance", label: "Data & limitations", short: "09" },
 ];
 
 interface AppProps {
@@ -190,6 +193,9 @@ export function App({ client = defaultApiClient }: AppProps) {
     if (activeView === "unified") {
       return <UnifiedComparisonView client={client} />;
     }
+    if (activeView === "explanations") {
+      return <ExplanationsView client={client} />;
+    }
     if (activeView === "predict") {
       return <PredictView client={client} />;
     }
@@ -332,7 +338,12 @@ export function App({ client = defaultApiClient }: AppProps) {
                 className={`nav-item${activeView === item.id ? " active" : ""}`}
                 aria-current={activeView === item.id ? "page" : undefined}
                 onClick={() => setActiveView(item.id)}
-                disabled={item.id !== "unified" && item.id !== "predict" && !visibleCore}
+                disabled={
+                  item.id !== "unified" &&
+                  item.id !== "predict" &&
+                  item.id !== "explanations" &&
+                  !visibleCore
+                }
               >
                 <span>{item.short}</span>
                 {item.label}

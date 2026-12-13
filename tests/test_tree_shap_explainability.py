@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
@@ -451,12 +452,16 @@ def _feature_contract(*, leaky: bool = False) -> dict[str, Any]:
 def _validate_fixture_feature_contract(
     payload: dict[str, Any],
 ) -> dict[str, tuple[str, ...]]:
-    with patch.object(
-        tree_shap,
-        "TRANSFORMED_HOLDOUT_SHA256",
-        _fixture_transformed_holdout_sha256(),
-    ):
-        return tree_shap._validate_feature_contract(payload)
+    return tree_shap._validate_feature_contract(payload, _fixture_authority())
+
+
+def _fixture_authority() -> tree_shap.ExplainabilityAuthority:
+    """The October pins, with the fixture's synthetic transformed matrix."""
+
+    return dataclasses.replace(
+        tree_shap.OCTOBER_2026_AUTHORITY,
+        transformed_holdout_sha256=_fixture_transformed_holdout_sha256(),
+    )
 
 
 def _source_references() -> dict[str, Any]:
@@ -543,12 +548,8 @@ def _reseal(pack: Path) -> None:
 
 
 def _verify_fixture_pack(pack: str | Path, **kwargs: Any) -> dict[str, Any]:
-    with patch.object(
-        tree_shap,
-        "TRANSFORMED_HOLDOUT_SHA256",
-        _fixture_transformed_holdout_sha256(),
-    ):
-        return tree_shap.verify_explainability_pack(pack, **kwargs)
+    kwargs.setdefault("authority", _fixture_authority())
+    return tree_shap.verify_explainability_pack(pack, **kwargs)
 
 
 def _build_pack(
@@ -627,6 +628,8 @@ def _build_pack(
             additivity=additivity,
             audit=audit,
             agreements=agreements,
+            contracts=tree_shap.EXPECTED_MODELS,
+            row_count=tree_shap.ROW_COUNT,
         ),
         pack / "final_summary.json",
     )
@@ -690,6 +693,8 @@ def _coherently_reseal_m001_attributions(pack: Path) -> None:
             additivity=additivity,
             audit=audit,
             agreements=agreements,
+            contracts=tree_shap.EXPECTED_MODELS,
+            row_count=tree_shap.ROW_COUNT,
         ),
         pack / "final_summary.json",
     )
@@ -1071,6 +1076,7 @@ def test_explainer_rejects_fractional_fitted_estimator_classes_before_inference(
             model_rows=model_rows,
             background_rows=model_rows,
             predictions=pd.DataFrame(),
+            contract=contract,
         )
 
 
@@ -1246,7 +1252,8 @@ def test_feature_and_explainer_contracts_enforce_exact_nonleaky_columns():
                 "Attributions and direct outputs are positive-class probabilities. "
                 "No raw-margin or log-odds values are mixed into this run."
             ),
-        }
+        },
+        tree_shap.OCTOBER_2026_AUTHORITY,
     )
     assert [record["model_id"] for record in contracts] == list(tree_shap.MODEL_ORDER)
     raw_margin = deepcopy(contracts)
@@ -1257,7 +1264,8 @@ def test_feature_and_explainer_contracts_enforce_exact_nonleaky_columns():
                 "schema_version": tree_shap.SCHEMA_VERSION,
                 "models": raw_margin,
                 "output_space_rule": "mixed",
-            }
+            },
+            tree_shap.OCTOBER_2026_AUTHORITY,
         )
 
 
@@ -1324,7 +1332,9 @@ def test_source_references_reject_non_authoritative_names_and_fingerprints(
     record = payload["sources"][0] if record_kind == "training" else payload["models"][0]
     record[field] = value
     with pytest.raises(ValueError, match=message):
-        tree_shap._validate_source_references(payload)
+        tree_shap._validate_source_references(
+            payload, tree_shap.OCTOBER_2026_AUTHORITY
+        )
 
 
 def test_feature_contract_rejects_declared_and_content_holdout_fingerprint_changes():
@@ -1511,6 +1521,8 @@ def test_verifier_rejects_checksum_tamper_and_resealed_semantic_tamper(tmp_path)
             agreements=tree_shap._rank_agreements(
                 pd.read_csv(pack / "global_feature_importance.csv")
             ),
+            contracts=tree_shap.EXPECTED_MODELS,
+            row_count=tree_shap.ROW_COUNT,
         ),
         summary,
     )
@@ -1915,6 +1927,14 @@ def _stub_build_prelude(monkeypatch, sources: SimpleNamespace) -> None:
         lambda: {"python": "fixture", "shap": tree_shap.SHAP_PIN},
     )
     monkeypatch.setattr(tree_shap, "_validate_sources", lambda **kwargs: sources)
+    monkeypatch.setattr(
+        tree_shap,
+        "_model_contracts",
+        lambda *args: {
+            model_id: dict(contract)
+            for model_id, contract in tree_shap.EXPECTED_MODELS.items()
+        },
+    )
 
 
 def test_build_refuses_existing_destination_without_touching_it(tmp_path, monkeypatch):
@@ -1948,7 +1968,7 @@ def test_failed_build_removes_staging_and_publishes_no_false_pass(
     monkeypatch.setattr(
         tree_shap,
         "_load_holdout",
-        lambda evidence: (_ for _ in ()).throw(RuntimeError("fixture failure")),
+        lambda *args: (_ for _ in ()).throw(RuntimeError("fixture failure")),
     )
     output = tmp_path / "output"
 
@@ -2002,6 +2022,7 @@ def test_staged_verification_failure_precedes_publication_and_cleans_up(
     }
     feature_dates, target_dates = _holdout_dates()
     holdout_contract = {
+        "row_count": tree_shap.ROW_COUNT,
         "feature_dates": feature_dates,
         "target_dates": target_dates,
         "holdout_rows": _holdout_rows(),
@@ -2014,7 +2035,7 @@ def test_staged_verification_failure_precedes_publication_and_cleans_up(
     monkeypatch.setattr(
         tree_shap,
         "_load_holdout",
-        lambda _sources: (
+        lambda *args: (
             pd.DataFrame(),
             pd.DataFrame(),
             {model_id: pd.DataFrame() for model_id in tree_shap.MODEL_ORDER},
@@ -2148,3 +2169,23 @@ def test_json_reader_rejects_nonfinite_constants(tmp_path):
     path.write_text('{"value": NaN}', encoding="utf-8")
     with pytest.raises(ValueError, match="Non-finite JSON constant"):
         tree_shap._read_json(path, field="fixture")
+
+
+def test_unpinned_pack_verifies_against_its_own_checksum_bound_contracts(tmp_path):
+    pack = _build_pack(tmp_path)
+
+    result = tree_shap.verify_explainability_pack(pack)
+
+    assert result["status"] == "PASS"
+    assert result["row_count_per_model"] == tree_shap.ROW_COUNT
+    assert result["authentication_status"] == "NOT_AUTHENTICATED"
+    with pytest.raises(ValueError, match="feature-matrix contract is invalid"):
+        tree_shap.verify_explainability_pack(
+            pack, authority=tree_shap.OCTOBER_2026_AUTHORITY
+        )
+
+
+def test_holdout_quality_check_names_the_actual_row_count():
+    assert tree_shap._quality_checks(184) == tree_shap.QUALITY_CHECKS
+    assert "exact_219_date_holdout" in tree_shap._quality_checks(219)
+    assert "exact_184_date_holdout" not in tree_shap._quality_checks(219)

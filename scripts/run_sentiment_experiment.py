@@ -290,7 +290,11 @@ def main() -> None:
 
                 base_key = f"{scope}:{label_name}"
                 if base_key not in baselines:
-                    ref_df = preds_by_arm.get("price_only") or next(iter(preds_by_arm.values()))
+                    ref_df = (
+                        preds_by_arm["price_only"]
+                        if "price_only" in preds_by_arm
+                        else next(iter(preds_by_arm.values()))
+                    )
                     baselines[base_key] = evaluate_baselines(ref_df)
 
                 entry = _summarize_model_arms(

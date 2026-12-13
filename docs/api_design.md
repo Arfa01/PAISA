@@ -110,6 +110,9 @@ All routes below use `GET` and are beneath `/api/v1`.
 | `/unified-comparisons/{comparison_id}/experiments/{experiment_id}/trades` | Paginated strategy trade ledger for one model in the comparison. |
 | `/unified-comparisons/{comparison_id}/experiments/{experiment_id}/snapshots` | Paginated daily portfolio snapshots for one model in the comparison. |
 | `/unified-comparisons/{comparison_id}/experiments/{experiment_id}/benchmarks` | Paginated cash-only snapshots, buy-and-hold snapshots, and buy-and-hold trades for one model in the comparison. |
+| `/explanations` | Lists verified Tree SHAP (`XAI-...-tree-v1`) and LSTM Expected Gradients (`XAI-...-lstm-v1`) explanation runs. |
+| `/explanations/{run_id}` | Verified global feature importance, cross-model rankings, and target dates; when a tree pack and an LSTM pack share the same `unified_comparison` and `target_dates`, all six models (`M-001`–`M-006`) are served together. |
+| `/explanations/{run_id}/local/{model_id}/{target_date}` | Per-day probability-space feature attributions (with additivity check) for any model in the verified run (including companion `M-005` and `M-006` LSTMs). |
 
 The API never accepts a client-provided artifact filename or filesystem path.
 `run_id`, `comparison_id`, `experiment_id`, and `ticker` are identifiers, not

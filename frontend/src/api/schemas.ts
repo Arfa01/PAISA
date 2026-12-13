@@ -1339,9 +1339,9 @@ export const newsSchema = z.object({
   note: text,
 });
 
-// Tree SHAP explanations (M-001 to M-004), served from verified XAI packs.
-const explanationRunId = z.string().regex(/^XAI-\d{8}-\d{6}-OGDC-tree-v1(?:-[a-z0-9][a-z0-9-]*)?$/);
-const treeModelId = z.enum(["M-001", "M-002", "M-003", "M-004"]);
+// SHAP / Expected Gradients explanations (M-001 to M-006), served from verified XAI packs.
+const explanationRunId = z.string().regex(/^XAI-\d{8}-\d{6}-OGDC-(?:tree|lstm)-v1(?:-[a-z0-9][a-z0-9-]*)?$/);
+const explainedModelId = z.enum(["M-001", "M-002", "M-003", "M-004", "M-005", "M-006"]);
 
 export const explanationRunListSchema = z.object({
   runs: z.array(z.object({ run_id: explanationRunId })).max(MAX_UNPAGINATED_COLLECTION_SIZE),
@@ -1361,6 +1361,7 @@ const explanationFeatureSchema = z.object({
 
 export const explanationDetailSchema = z.object({
   run_id: explanationRunId,
+  companion_lstm_run_id: explanationRunId.nullable().optional(),
   status: z.literal("PASS"),
   integrity_status: z.literal("PASS"),
   authentication_status: z.enum(["AUTHENTICATED", "NOT_AUTHENTICATED"]),
@@ -1373,27 +1374,30 @@ export const explanationDetailSchema = z.object({
     model_training: text,
     unified_comparison: text,
     vertical_slice: text,
+    lstm_experiment: text.nullable().optional(),
   }),
   row_count: integer.positive(),
   target_dates: z.array(isoDate).min(1).max(MAX_UNPAGINATED_COLLECTION_SIZE),
   models: z
     .array(
       z.object({
-        model_id: treeModelId,
+        model_id: explainedModelId,
         registered_model_id: text,
         algorithm: text,
+        explainer_method: text.optional(),
         expected_value: probability,
         maximum_absolute_additivity_error: nonNegativeFinite,
         additivity_tolerance: nonNegativeFinite,
         features: z.array(explanationFeatureSchema).min(1).max(200),
       }),
     )
-    .length(4),
+    .min(1)
+    .max(6),
   cross_model: z
     .array(
       z.object({
         feature_name: text,
-        ranks: z.record(treeModelId, integer.positive()),
+        ranks: z.record(explainedModelId, integer.positive()),
         rank_range: nonNegativeInteger,
       }),
     )
@@ -1405,9 +1409,11 @@ export const explanationDetailSchema = z.object({
 
 export const localExplanationSchema = z.object({
   run_id: explanationRunId,
-  model_id: treeModelId,
+  source_pack_run_id: explanationRunId.optional(),
+  model_id: explainedModelId,
   registered_model_id: text,
   algorithm: text,
+  explainer_method: text.optional(),
   feature_date: isoDate,
   target_date: isoDate,
   expected_value: probability,

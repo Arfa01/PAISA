@@ -66,7 +66,7 @@ jobs:
 
   explainability-runtime:
     name: Certified Tree SHAP runtime integration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       HF_HUB_OFFLINE: "1"

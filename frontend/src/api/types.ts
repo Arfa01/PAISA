@@ -781,3 +781,100 @@ export interface UnifiedComparisonData {
   commonDateContract: UnifiedCommonDateResponse;
   confusionMatrices: UnifiedConfusionMatricesResponse;
 }
+
+export interface UnifiedPageResponse<T> extends UnifiedComparisonContext {
+  total: number;
+  limit: number;
+  offset: number;
+  rows: T[];
+}
+
+export type UnifiedEquityCurvesResponse = UnifiedPageResponse<EquityCurveRow>;
+export type UnifiedDrawdownsResponse = UnifiedPageResponse<DrawdownRow>;
+
+export interface UnifiedExperimentsResponse extends UnifiedComparisonContext {
+  total: number;
+  rows: ExperimentListRow[];
+}
+
+export interface UnifiedExperimentDetailResponse extends UnifiedComparisonContext {
+  variant_id: string;
+  algorithm: string;
+  configuration: ExperimentConfiguration;
+  result: ExperimentResult;
+  actual_class_usage: string;
+}
+
+export interface UnifiedTradesResponse extends UnifiedPageResponse<TradeRow> {
+  experiment_id: string;
+  actual_class_usage: string;
+}
+
+export interface UnifiedSnapshotsResponse extends UnifiedPageResponse<SnapshotRow> {
+  experiment_id: string;
+}
+
+export interface UnifiedBenchmarksResponse extends UnifiedComparisonContext {
+  experiment_id: string;
+  cash_only: BenchmarkSnapshotSeries;
+  buy_and_hold: BenchmarkSnapshotSeries;
+  buy_and_hold_trades: {
+    portfolio_id: string;
+    total: number;
+    limit: number;
+    offset: number;
+    rows: TradeRow[];
+  };
+}
+
+export interface PredictionFactor {
+  feature: string;
+  importance: number;
+  latest_value: number | null;
+}
+
+export interface PredictionResponse {
+  ticker: string;
+  as_of_date: string;
+  data_provider?: string | null;
+  model: string;
+  prediction: {
+    target: string;
+    predicted_direction: "up" | "down";
+    predicted_class: 0 | 1;
+    confidence: number;
+    class_probabilities: { down: number; up: number | null };
+  };
+  explanation: {
+    method: string;
+    top_factors: PredictionFactor[];
+  };
+  disclaimer: string;
+}
+
+export type SentimentLabel = "negative" | "neutral" | "positive";
+
+export interface NewsArticle {
+  article_id: string;
+  title: string;
+  source_name: string;
+  url: string | null;
+  published_at: string | null;
+  linked_to_ticker: boolean;
+  sentiment: {
+    label: SentimentLabel;
+    probability: number;
+    negative: number;
+    neutral: number;
+    positive: number;
+  } | null;
+}
+
+export interface NewsResponse {
+  ticker: string;
+  count: number;
+  linked_count: number;
+  sentiment_counts: Record<SentimentLabel | "unscored", number>;
+  articles: NewsArticle[];
+  note: string;
+}

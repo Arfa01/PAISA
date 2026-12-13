@@ -2,6 +2,12 @@ import type { ZodType } from "zod";
 
 import { containsProhibitedPublicArtifactText } from "./publicText";
 import {
+  explanationDetailSchema,
+  explanationRunListSchema,
+  localExplanationSchema,
+  type ExplanationDetail,
+  type ExplanationRunList,
+  type LocalExplanation,
   benchmarksSchema,
   drawdownsSchema,
   equityCurvesSchema,
@@ -10,20 +16,29 @@ import {
   historicalPricesSchema,
   leaderboardSchema,
   modelsSchema,
+  newsSchema,
   portfoliosSchema,
+  predictionSchema,
   snapshotsSchema,
   sourceSchema,
   tradesSchema,
+  unifiedBenchmarksSchema,
   unifiedCommonDateSchema,
   unifiedComparisonDetailSchema,
   unifiedComparisonListSchema,
   unifiedConfusionMatricesSchema,
+  unifiedDrawdownsSchema,
+  unifiedEquityCurvesSchema,
+  unifiedExperimentDetailSchema,
+  unifiedExperimentsSchema,
   unifiedPortfolioMetricsSchema,
   unifiedPortfolioRankingsSchema,
   unifiedPredictionMetricsSchema,
   unifiedPredictionRankingsSchema,
+  unifiedSnapshotsSchema,
   unifiedSourcesSchema,
   unifiedSummarySchema,
+  unifiedTradesSchema,
   unifiedValidationMetricsSchema,
   verticalSliceDetailSchema,
   verticalSliceListSchema,
@@ -42,10 +57,13 @@ import type {
   HistoricalPricesResponse,
   LeaderboardResponse,
   ModelsResponse,
+  NewsResponse,
   PortfoliosResponse,
+  PredictionResponse,
   SnapshotsResponse,
   SourceResponse,
   TradesResponse,
+  UnifiedBenchmarksResponse,
   UnifiedCommonDateResponse,
   UnifiedComparisonData,
   UnifiedComparisonDetailResponse,
@@ -53,11 +71,17 @@ import type {
   UnifiedComparisonListResponse,
   UnifiedComparisonSummaryResponse,
   UnifiedConfusionMatricesResponse,
+  UnifiedDrawdownsResponse,
+  UnifiedEquityCurvesResponse,
+  UnifiedExperimentDetailResponse,
+  UnifiedExperimentsResponse,
   UnifiedPortfolioMetricsResponse,
   UnifiedPortfolioRankingsResponse,
   UnifiedPredictionMetricsResponse,
   UnifiedPredictionRankingsResponse,
+  UnifiedSnapshotsResponse,
   UnifiedSourcesResponse,
+  UnifiedTradesResponse,
   UnifiedValidationMetricsResponse,
   VerticalSliceDetailResponse,
   VerticalSliceListItem,
@@ -183,7 +207,7 @@ export class PaisaApiClient {
 
   constructor(
     baseUrl = configuredApiBaseUrl(),
-    private readonly timeoutMs = 12_000,
+    private readonly timeoutMs = 30_000,
   ) {
     this.baseUrl = normalizeBaseUrl(baseUrl);
   }
@@ -192,6 +216,7 @@ export class PaisaApiClient {
     path: string,
     schema: ZodType<T>,
     signal?: AbortSignal,
+    timeoutMs = this.timeoutMs,
   ): Promise<T> {
     const controller = new AbortController();
     let timedOut = false;
@@ -204,7 +229,7 @@ export class PaisaApiClient {
     const timer = window.setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, this.timeoutMs);
+    }, timeoutMs);
 
     try {
       const response = await fetch(`${this.baseUrl}${path}`, {
@@ -443,6 +468,49 @@ export class PaisaApiClient {
       comparisonId,
       signal,
     );
+  }
+
+  // The API re-verifies a SHAP pack in full on first load (about 15 s).
+  async listExplanationRuns(signal?: AbortSignal): Promise<ExplanationRunList> {
+    return this.request("/api/v1/explanations", explanationRunListSchema, signal);
+  }
+
+  async getExplanations(
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<ExplanationDetail> {
+    const response = await this.request(
+      `/api/v1/explanations/${encodeURIComponent(runId)}`,
+      explanationDetailSchema,
+      signal,
+      60_000,
+    );
+    assertRunIdentity(response, runId);
+    return response;
+  }
+
+  async getLocalExplanation(
+    runId: string,
+    modelId: string,
+    targetDate: string,
+    signal?: AbortSignal,
+  ): Promise<LocalExplanation> {
+    const response = await this.request(
+      `/api/v1/explanations/${encodeURIComponent(runId)}/local/${encodeURIComponent(
+        modelId,
+      )}/${encodeURIComponent(targetDate)}`,
+      localExplanationSchema,
+      signal,
+      60_000,
+    );
+    assertRunIdentity(response, runId);
+    if (response.model_id !== modelId || response.target_date !== targetDate) {
+      throw new ApiError(
+        "The PAISA API returned an explanation for a different model or date.",
+        "malformed",
+      );
+    }
+    return response;
   }
 
   async getUnifiedComparisonData(
@@ -740,6 +808,140 @@ export class PaisaApiClient {
     return rows;
   }
 
+  private getUnifiedEquityPage(
+    comparisonId: string,
+    limit: number,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<UnifiedEquityCurvesResponse> {
+    return this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/equity-curves?limit=${limit}&offset=${offset}`,
+      unifiedEquityCurvesSchema,
+      comparisonId,
+      signal,
+    );
+  }
+
+  private getUnifiedDrawdownPage(
+    comparisonId: string,
+    limit: number,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<UnifiedDrawdownsResponse> {
+    return this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/drawdowns?limit=${limit}&offset=${offset}`,
+      unifiedDrawdownsSchema,
+      comparisonId,
+      signal,
+    );
+  }
+
+  async getAllUnifiedEquityCurves(
+    comparisonId: string,
+    signal?: AbortSignal,
+  ): Promise<EquityCurveRow[]> {
+    const { rows } = await this.collectPages(
+      (limit, offset) => this.getUnifiedEquityPage(comparisonId, limit, offset, signal),
+      (row) => `${row.series_id}\u0000${row.date}`,
+    );
+    return rows;
+  }
+
+  async getAllUnifiedDrawdowns(
+    comparisonId: string,
+    signal?: AbortSignal,
+  ): Promise<DrawdownRow[]> {
+    const { rows } = await this.collectPages(
+      (limit, offset) => this.getUnifiedDrawdownPage(comparisonId, limit, offset, signal),
+      (row) => `${row.series_id}\u0000${row.date}`,
+    );
+    return rows;
+  }
+
+  getUnifiedExperiments(
+    comparisonId: string,
+    signal?: AbortSignal,
+  ): Promise<UnifiedExperimentsResponse> {
+    return this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/experiments`,
+      unifiedExperimentsSchema,
+      comparisonId,
+      signal,
+    );
+  }
+
+  async getUnifiedExperiment(
+    comparisonId: string,
+    experimentId: string,
+    signal?: AbortSignal,
+  ): Promise<UnifiedExperimentDetailResponse> {
+    const response = await this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/experiments/${encodeURIComponent(experimentId)}`,
+      unifiedExperimentDetailSchema,
+      comparisonId,
+      signal,
+    );
+    assertExperimentIdentity(response.configuration.experiment_id, experimentId);
+    assertExperimentIdentity(response.result.experiment_id, experimentId);
+    return response;
+  }
+
+  async getUnifiedTrades(
+    comparisonId: string,
+    experimentId: string,
+    limit: number,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<UnifiedTradesResponse> {
+    const response = await this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/experiments/${encodeURIComponent(experimentId)}/trades?limit=${limit}&offset=${offset}`,
+      unifiedTradesSchema,
+      comparisonId,
+      signal,
+    );
+    assertExperimentIdentity(response.experiment_id, experimentId);
+    assertRequestedPage(response, limit, offset);
+    return response;
+  }
+
+  async getUnifiedSnapshots(
+    comparisonId: string,
+    experimentId: string,
+    limit: number,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<UnifiedSnapshotsResponse> {
+    const response = await this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/experiments/${encodeURIComponent(experimentId)}/snapshots?limit=${limit}&offset=${offset}`,
+      unifiedSnapshotsSchema,
+      comparisonId,
+      signal,
+    );
+    assertExperimentIdentity(response.experiment_id, experimentId);
+    assertRequestedPage(response, limit, offset);
+    return response;
+  }
+
+  async getUnifiedBenchmarks(
+    comparisonId: string,
+    experimentId: string,
+    limit: number,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<UnifiedBenchmarksResponse> {
+    const response = await this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/experiments/${encodeURIComponent(experimentId)}/benchmarks?limit=${limit}&offset=${offset}`,
+      unifiedBenchmarksSchema,
+      comparisonId,
+      signal,
+    );
+    assertExperimentIdentity(response.experiment_id, experimentId);
+    assertRequestedPage(response.cash_only, limit, offset);
+    assertRequestedPage(response.buy_and_hold, limit, offset);
+    assertRequestedPage(response.buy_and_hold_trades, limit, offset);
+    return response;
+  }
+
   private getHistoricalPricePage(
     runId: string,
     ticker: string,
@@ -901,6 +1103,33 @@ export class PaisaApiClient {
     assertRequestedPage(response.cash_only, limit, offset);
     assertRequestedPage(response.buy_and_hold, limit, offset);
     assertRequestedPage(response.buy_and_hold_trades, limit, offset);
+    return response;
+  }
+
+  async getPrediction(ticker: string, signal?: AbortSignal): Promise<PredictionResponse> {
+    const response = await this.request(
+      `/predict/${encodeURIComponent(ticker)}`,
+      predictionSchema,
+      signal,
+    );
+    if (response.ticker !== ticker.toUpperCase()) {
+      throw new ApiError(
+        "The PAISA API returned a prediction for a different ticker.",
+        "malformed",
+      );
+    }
+    return response;
+  }
+
+  async getNews(ticker: string, limit: number, signal?: AbortSignal): Promise<NewsResponse> {
+    const response = await this.request(
+      `/news/${encodeURIComponent(ticker)}?limit=${limit}`,
+      newsSchema,
+      signal,
+    );
+    if (response.ticker !== ticker.toUpperCase()) {
+      throw new ApiError("The PAISA API returned news for a different ticker.", "malformed");
+    }
     return response;
   }
 }

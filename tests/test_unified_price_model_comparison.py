@@ -991,6 +991,14 @@ def test_resealed_allowlisted_vertical_certificate_tampering_is_rejected(
         ValueError,
         match="Copied integrity root mismatch for baseline_vertical_slice",
     ):
+        comparison.verify_unified_comparison_pack(
+            pack, source_authority=portable_fixture.authority
+        )
+    # Without an explicit allowlist the tampered certificate content is still
+    # caught by the certificate assertions.
+    with pytest.raises(
+        ValueError, match="Vertical-slice certificate assertions are incomplete"
+    ):
         comparison.verify_unified_comparison_pack(pack)
 
 

@@ -23,7 +23,7 @@ from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 from urllib.parse import unquote, urlsplit
 
 from paisa.api.classification_metrics import validate_confusion_derived_metrics
@@ -32,8 +32,6 @@ from paisa.experiments.artifacts import (
     validate_training_run_artifacts,
 )
 from paisa.experiments.unified_authority import (
-    AUTHORITATIVE_COMPARISON_MANIFESTS,
-    AUTHORITATIVE_SOURCE_ROOTS,
     expected_evidence_bindings,
 )
 
@@ -227,6 +225,7 @@ class ValidatedUnifiedComparison:
     rankings: dict[str, Any]
     artifact_paths: frozenset[str]
     signature: tuple[tuple[Any, ...], ...]
+    portfolio_payloads: Mapping[str, bytes] = MappingProxyType({})
 
 
 @dataclass(slots=True)
@@ -1069,10 +1068,12 @@ def _parse_unified_inventory(
 
 def _frozen_unified_source_authority(
     configured: Mapping[str, Mapping[str, str]] | None,
-) -> Mapping[str, Mapping[str, str]]:
-    raw_authority: object = (
-        AUTHORITATIVE_SOURCE_ROOTS if configured is None else configured
-    )
+) -> Mapping[str, Mapping[str, str]] | None:
+    """Freeze an explicit source allowlist; ``None`` means derive per pack."""
+
+    if configured is None:
+        return None
+    raw_authority: object = configured
     if not isinstance(raw_authority, Mapping):
         raise ArtifactIntegrityError(
             "Unified comparison source authority is malformed"
@@ -1120,12 +1121,12 @@ def _frozen_unified_source_authority(
 
 def _frozen_unified_manifest_authority(
     configured: Mapping[str, str] | None,
-) -> Mapping[str, str]:
-    raw_authority: object = (
-        AUTHORITATIVE_COMPARISON_MANIFESTS
-        if configured is None
-        else configured
-    )
+) -> Mapping[str, str] | None:
+    """Freeze an explicit manifest allowlist; ``None`` accepts any verified pack."""
+
+    if configured is None:
+        return None
+    raw_authority: object = configured
     if not isinstance(raw_authority, Mapping):
         raise ArtifactIntegrityError(
             "Unified comparison manifest authority is malformed"
@@ -1902,7 +1903,7 @@ class ArtifactRepository:
             try:
                 run = self._validate_run(candidate.name)
                 context = self._context(run)
-                experiments = self.list_experiments(run.run_id)
+                experiments = self._list_experiments_for_run(run)
             except (ArtifactRepositoryError, TypeError, ValueError):
                 continue
             rows.append(
@@ -1936,7 +1937,7 @@ class ArtifactRepository:
             run.manifest.get("shared_experiment_assumptions"),
             field="shared_experiment_assumptions",
         )
-        experiments = self.list_experiments(run.run_id)
+        experiments = self._list_experiments_for_run(run)
         return {
             **context,
             "status": "PASS",
@@ -2165,6 +2166,9 @@ class ArtifactRepository:
 
     def load_model_metrics(self, run_id: str) -> list[dict[str, Any]]:
         run = self._validate_run(run_id)
+        return self._model_metrics_for_run(run)
+
+    def _model_metrics_for_run(self, run: ValidatedRun) -> list[dict[str, Any]]:
         source = self._csv_artifact(run, "model_metrics.csv")
         fields = (
             "model_id",
@@ -2882,8 +2886,11 @@ class ArtifactRepository:
             },
         }
 
-    def list_experiments(self, run_id: str) -> list[dict[str, Any]]:
-        run = self._validate_run(run_id)
+    def _list_experiments_for_run(self, run: ValidatedRun) -> list[dict[str, Any]]:
+        variant_lookup = {
+            row["registered_model_id"]: (row["model_id"], row["algorithm"])
+            for row in self._model_metrics_for_run(run)
+        }
         rows: list[dict[str, Any]] = []
         for experiment_id in self._experiment_ids(run):
             raw_config, raw_result = self._experiment_files(run, experiment_id)
@@ -2896,9 +2903,12 @@ class ArtifactRepository:
                 raise ArtifactIntegrityError(
                     "Experiment configuration and result identities disagree"
                 )
-            variant_id, algorithm = self._variant_and_algorithm(
-                run.run_id, config["model_id"]
-            )
+            identity = variant_lookup.get(config["model_id"])
+            if identity is None:
+                raise ArtifactIntegrityError(
+                    "Experiment model identity is absent from the model metrics table"
+                )
+            variant_id, algorithm = identity
             rows.append(
                 {
                     "experiment_id": experiment_id,
@@ -2917,6 +2927,10 @@ class ArtifactRepository:
             )
         rows.sort(key=lambda item: item["experiment_id"])
         return rows
+
+    def list_experiments(self, run_id: str) -> list[dict[str, Any]]:
+        run = self._validate_run(run_id)
+        return self._list_experiments_for_run(run)
 
     def load_experiment(self, run_id: str, experiment_id: str) -> dict[str, Any]:
         run = self._validate_run(run_id)
@@ -3328,8 +3342,44 @@ class ArtifactRepository:
                 f"Unified comparison run '{comparison_id}' has an unsafe directory"
             ) from exc
 
-    def _unified_source_authority(self) -> Mapping[str, Mapping[str, str]]:
-        return self._comparison_source_authority
+    def _unified_source_authority(
+        self, source_rows: Sequence[Any]
+    ) -> Mapping[str, Mapping[str, str]]:
+        """Return the configured allowlist, or the pack's own source identities.
+
+        Derived identities are still checked against the checksum-bound copied
+        manifests, the vertical-slice certificate and every evidence binding.
+        """
+
+        if self._comparison_source_authority is not None:
+            return self._comparison_source_authority
+        derived: dict[str, Mapping[str, str]] = {}
+        for index, raw_source in enumerate(source_rows):
+            source = _require_mapping(raw_source, field=f"sources[{index}]")
+            role = _require_string(source.get("role"), field=f"sources[{index}].role")
+            if role not in {"baseline_training", "baseline_vertical_slice", "lstm"} or (
+                role in derived
+            ):
+                raise ValueError("source_roots.json has an invalid source role")
+            run_id = _validate_identifier(
+                _require_string(source.get("run_id"), field=f"sources[{index}].run_id"),
+                field=f"sources[{index}].run_id",
+            )
+            manifest_digest = _sha256_string(
+                source.get("integrity_root_sha256"),
+                field=f"sources[{index}].integrity_root_sha256",
+            )
+            assert manifest_digest is not None
+            identity = {"run_id": run_id, "manifest_sha256": manifest_digest}
+            if role == "baseline_vertical_slice":
+                certificate_digest = _sha256_string(
+                    source.get("integrity_root_pack_sha256"),
+                    field=f"sources[{index}].integrity_root_pack_sha256",
+                )
+                assert certificate_digest is not None
+                identity["portable_certificate_sha256"] = certificate_digest
+            derived[role] = MappingProxyType(identity)
+        return MappingProxyType(derived)
 
     @staticmethod
     def _unified_source_inventory(
@@ -4346,13 +4396,16 @@ class ArtifactRepository:
                     label="unified comparison manifest",
                     max_bytes=_UNIFIED_MAX_PAYLOAD_BYTES,
                 )
+                manifest_allowlist = self._comparison_manifest_authority
                 expected_manifest_digest = (
-                    self._comparison_manifest_authority.get(safe_id)
+                    manifest_allowlist.get(safe_id)
+                    if manifest_allowlist is not None
+                    else None
                 )
                 observed_manifest_digest = hashlib.sha256(
                     manifest_payload
                 ).hexdigest()
-                if (
+                if manifest_allowlist is not None and (
                     expected_manifest_digest is None
                     or observed_manifest_digest != expected_manifest_digest
                 ):
@@ -4689,7 +4742,7 @@ class ArtifactRepository:
                     ),
                     "lstm": "evidence/source_manifests/lstm_run_manifest.json",
                 }
-                source_authority = self._unified_source_authority()
+                source_authority = self._unified_source_authority(source_rows)
                 observed_roles: list[str] = []
                 sources_by_role: dict[str, dict[str, Any]] = {}
                 copied_manifests: dict[str, dict[str, Any]] = {}
@@ -5515,6 +5568,13 @@ class ArtifactRepository:
                 )
                 if signature_before != signature_after:
                     raise ValueError("Unified comparison run changed during validation")
+                portfolio_payloads = MappingProxyType(
+                    {
+                        relative: payload
+                        for relative, payload in payloads.items()
+                        if relative.startswith("evidence/portfolios/")
+                    }
+                )
                 validated = ValidatedUnifiedComparison(
                     comparison_id=safe_id,
                     manifest=manifest,
@@ -5526,6 +5586,7 @@ class ArtifactRepository:
                     rankings=rankings,
                     artifact_paths=frozenset(inventory),
                     signature=signature_after,
+                    portfolio_payloads=portfolio_payloads,
                 )
                 self._comparison_cache[safe_id] = validated
                 return validated
@@ -6038,6 +6099,550 @@ class ArtifactRepository:
             "validation_reference_baselines": matrices(validation_baselines),
             "shared_project_holdout_models": matrices(holdout_models),
             "shared_project_holdout_reference_baselines": matrices(holdout_baselines),
+        }
+
+    @staticmethod
+    def _unified_portfolio_json(
+        comparison: ValidatedUnifiedComparison, relative: str
+    ) -> dict[str, Any]:
+        payload = comparison.portfolio_payloads.get(relative)
+        if payload is None:
+            raise ArtifactIntegrityError(
+                f"Unified comparison evidence artifact '{relative}' is missing"
+            )
+        try:
+            return _decode_json(payload, label=f"comparison artifact {relative}")
+        except Exception as exc:
+            raise ArtifactIntegrityError(
+                f"Unified comparison evidence artifact '{relative}' could not be parsed safely"
+            ) from exc
+
+    @staticmethod
+    def _unified_portfolio_csv(
+        comparison: ValidatedUnifiedComparison,
+        relative: str,
+        *,
+        required_columns: Iterable[str] = (),
+    ) -> list[dict[str, str]]:
+        payload = comparison.portfolio_payloads.get(relative)
+        if payload is None:
+            raise ArtifactIntegrityError(
+                f"Unified comparison evidence artifact '{relative}' is missing"
+            )
+        try:
+            text = payload.decode("utf-8-sig")
+            reader = csv.DictReader(io.StringIO(text, newline=""))
+            if reader.fieldnames is None or len(set(reader.fieldnames)) != len(
+                reader.fieldnames
+            ):
+                raise ValueError("CSV header is missing or contains duplicates")
+            missing = set(required_columns) - set(reader.fieldnames)
+            if missing:
+                raise ValueError(
+                    f"CSV header is missing required columns: {sorted(missing)}"
+                )
+            rows = [dict(row) for row in reader]
+            if any(None in row or None in row.values() for row in rows):
+                raise ValueError("CSV row has unexpected column count")
+            return rows
+        except Exception as exc:
+            raise ArtifactIntegrityError(
+                f"Unified comparison evidence artifact '{relative}' could not be parsed safely"
+            ) from exc
+
+    @staticmethod
+    def _drawdowns_from_snapshots(rows: Sequence[Mapping[str, Any]]) -> list[float]:
+        peak = Decimal("0")
+        drawdowns: list[float] = []
+        for row in rows:
+            try:
+                equity = Decimal(str(row["total_equity"]))
+            except InvalidOperation as exc:
+                raise ArtifactIntegrityError("Snapshot total_equity is not a valid decimal") from exc
+            if equity > peak:
+                peak = equity
+            drawdown = 0.0 if peak <= 0 else float((peak - equity) / peak)
+            drawdowns.append(drawdown)
+        return drawdowns
+
+    def _unified_model_records(
+        self, comparison: ValidatedUnifiedComparison
+    ) -> list[dict[str, Any]]:
+        (
+            _validation_models,
+            _validation_baselines,
+            holdout_models,
+            _holdout_baselines,
+            portfolios,
+            benchmarks,
+            _model_ids,
+        ) = self._unified_metric_collections(comparison.metrics)
+        model_order = _string_array(
+            comparison.contract.get("models"), field="contract.models"
+        )
+        holdout_by_variant = {row["competitor_id"]: row for row in holdout_models}
+        raw_holdout_by_variant = {
+            row["competitor_id"]: row
+            for row in comparison.metrics.get("shared_project_holdout_prediction_metrics", [])
+            if isinstance(row, Mapping) and row.get("competitor_type") == "model"
+        }
+        portfolio_by_variant = {row["variant_id"]: row for row in portfolios}
+        benchmarks_by_id = {row["benchmark_id"]: row for row in benchmarks}
+        records: list[dict[str, Any]] = []
+        for variant in model_order:
+            holdout_row = holdout_by_variant.get(variant)
+            raw_holdout = raw_holdout_by_variant.get(variant)
+            portfolio_row = portfolio_by_variant.get(variant)
+            if holdout_row is None or raw_holdout is None or portfolio_row is None:
+                raise ArtifactIntegrityError(
+                    f"Unified comparison metrics are incomplete for variant '{variant}'"
+                )
+            records.append(
+                {
+                    "variant_id": variant,
+                    "algorithm": _require_string(
+                        holdout_row.get("algorithm"), field=f"{variant}.algorithm"
+                    ),
+                    "holdout": holdout_row,
+                    "raw_holdout": raw_holdout,
+                    "portfolio": portfolio_row,
+                    "benchmarks": benchmarks_by_id,
+                }
+            )
+        return records
+
+    def _unified_experiment_record(
+        self, comparison: ValidatedUnifiedComparison, experiment_id: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        safe_id = _validate_identifier(experiment_id, field="experiment_id")
+        for record in self._unified_model_records(comparison):
+            if record["portfolio"]["experiment_id"] == safe_id:
+                variant = record["variant_id"]
+                raw_config = self._unified_portfolio_json(
+                    comparison, f"evidence/portfolios/{variant}/config.json"
+                )
+                config = self._configuration(raw_config)
+                if (
+                    config["experiment_id"] != safe_id
+                    or config["model_id"] != record["portfolio"]["registered_model_id"]
+                    or config["portfolio_id"] != record["portfolio"]["portfolio_id"]
+                ):
+                    raise ArtifactIntegrityError(
+                        "Unified experiment config disagrees with persisted comparison metrics"
+                    )
+                return record, config
+        raise ExperimentNotFoundError(
+            f"Experiment '{safe_id}' was not found in comparison '{comparison.comparison_id}'"
+        )
+
+    def _unified_equity_rows(
+        self, comparison: ValidatedUnifiedComparison
+    ) -> list[dict[str, Any]]:
+        records = self._unified_model_records(comparison)
+        if not records:
+            raise ArtifactIntegrityError("Unified comparison contains no models")
+        rows: list[dict[str, Any]] = []
+        common_dates: list[str] | None = None
+        first_cash_rows: list[dict[str, Any]] | None = None
+        first_buy_hold_rows: list[dict[str, Any]] | None = None
+
+        for record in records:
+            variant = record["variant_id"]
+            portfolio = record["portfolio"]
+            raw_config = self._unified_portfolio_json(
+                comparison, f"evidence/portfolios/{variant}/config.json"
+            )
+            config = self._configuration(raw_config)
+            if (
+                config["experiment_id"] != portfolio["experiment_id"]
+                or config["model_id"] != portfolio["registered_model_id"]
+                or config["portfolio_id"] != portfolio["portfolio_id"]
+            ):
+                raise ArtifactIntegrityError(
+                    f"Unified portfolio config identity mismatch for '{variant}'"
+                )
+            snapshot_path = f"evidence/portfolios/{variant}/portfolio_snapshots.csv"
+            snapshots = self._parse_snapshots(
+                self._unified_portfolio_csv(
+                    comparison, snapshot_path, required_columns=_SNAPSHOT_COLUMNS
+                ),
+                artifact=snapshot_path,
+            )
+            if not snapshots:
+                raise ArtifactIntegrityError(f"{snapshot_path} contains no snapshots")
+            if any(row["portfolio_id"] != config["portfolio_id"] for row in snapshots):
+                raise ArtifactIntegrityError(
+                    f"Snapshot portfolio identity disagrees with config for '{variant}'"
+                )
+            dates = [row["date"] for row in snapshots]
+            if common_dates is None:
+                common_dates = dates
+            elif dates != common_dates:
+                raise ArtifactIntegrityError(
+                    "Unified portfolio snapshots do not share identical common dates"
+                )
+            drawdowns = self._drawdowns_from_snapshots(snapshots)
+            for snap, drawdown in zip(snapshots, drawdowns, strict=True):
+                rows.append(
+                    {
+                        "date": snap["date"],
+                        "series_id": variant,
+                        "portfolio_type": "model",
+                        "model_id": variant,
+                        "portfolio_id": portfolio["portfolio_id"],
+                        "cash": snap["cash"],
+                        "shares": snap["shares"],
+                        "market_price": snap["market_price"],
+                        "total_equity": snap["total_equity"],
+                        "drawdown": drawdown,
+                    }
+                )
+
+            cash_path = f"evidence/portfolios/{variant}/benchmarks/cash_only_snapshots.csv"
+            cash_rows = self._parse_snapshots(
+                self._unified_portfolio_csv(
+                    comparison, cash_path, required_columns=_SNAPSHOT_COLUMNS
+                ),
+                artifact=cash_path,
+            )
+            buy_hold_path = (
+                f"evidence/portfolios/{variant}/benchmarks/buy_and_hold_snapshots.csv"
+            )
+            buy_hold_rows = self._parse_snapshots(
+                self._unified_portfolio_csv(
+                    comparison, buy_hold_path, required_columns=_SNAPSHOT_COLUMNS
+                ),
+                artifact=buy_hold_path,
+            )
+            if (
+                [row["date"] for row in cash_rows] != common_dates
+                or [row["date"] for row in buy_hold_rows] != common_dates
+                or any(
+                    row["portfolio_id"] != config["benchmark_portfolio_ids"]["cash_only"]
+                    for row in cash_rows
+                )
+                or any(
+                    row["portfolio_id"] != config["benchmark_portfolio_ids"]["buy_and_hold"]
+                    for row in buy_hold_rows
+                )
+            ):
+                raise ArtifactIntegrityError(
+                    f"Unified benchmark snapshots disagree with common dates or config for '{variant}'"
+                )
+            if first_cash_rows is None:
+                first_cash_rows = cash_rows
+                first_buy_hold_rows = buy_hold_rows
+            else:
+                if [row["total_equity"] for row in cash_rows] != [
+                    row["total_equity"] for row in first_cash_rows
+                ] or [row["total_equity"] for row in buy_hold_rows] != [
+                    row["total_equity"] for row in first_buy_hold_rows
+                ]:
+                    raise ArtifactIntegrityError(
+                        "Unified benchmark snapshot series disagree across models"
+                    )
+
+        assert first_cash_rows is not None and first_buy_hold_rows is not None
+        for series_id, portfolio_type, portfolio_id, series_rows in (
+            ("CASH-ONLY", "cash_only", "cash-only", first_cash_rows),
+            ("BUY-AND-HOLD", "buy_and_hold", "buy-and-hold", first_buy_hold_rows),
+        ):
+            drawdowns = self._drawdowns_from_snapshots(series_rows)
+            for snap, drawdown in zip(series_rows, drawdowns, strict=True):
+                rows.append(
+                    {
+                        "date": snap["date"],
+                        "series_id": series_id,
+                        "portfolio_type": portfolio_type,
+                        "model_id": None,
+                        "portfolio_id": portfolio_id,
+                        "cash": snap["cash"],
+                        "shares": snap["shares"],
+                        "market_price": snap["market_price"],
+                        "total_equity": snap["total_equity"],
+                        "drawdown": drawdown,
+                    }
+                )
+        return rows
+
+    def load_unified_equity_curves(
+        self, comparison_id: str, *, limit: int, offset: int
+    ) -> dict[str, Any]:
+        comparison = self._validate_unified_comparison(comparison_id)
+        rows = self._unified_equity_rows(comparison)
+        return {
+            **self._unified_context(comparison),
+            **_paginate(rows, limit=limit, offset=offset),
+        }
+
+    def load_unified_drawdowns(
+        self, comparison_id: str, *, limit: int, offset: int
+    ) -> dict[str, Any]:
+        comparison = self._validate_unified_comparison(comparison_id)
+        rows = [
+            {
+                key: row[key]
+                for key in (
+                    "date",
+                    "series_id",
+                    "portfolio_type",
+                    "model_id",
+                    "portfolio_id",
+                    "drawdown",
+                )
+            }
+            for row in self._unified_equity_rows(comparison)
+        ]
+        return {
+            **self._unified_context(comparison),
+            **_paginate(rows, limit=limit, offset=offset),
+        }
+
+    def list_unified_experiments(self, comparison_id: str) -> dict[str, Any]:
+        comparison = self._validate_unified_comparison(comparison_id)
+        rows: list[dict[str, Any]] = []
+        for record in self._unified_model_records(comparison):
+            variant = record["variant_id"]
+            portfolio = record["portfolio"]
+            raw_config = self._unified_portfolio_json(
+                comparison, f"evidence/portfolios/{variant}/config.json"
+            )
+            config = self._configuration(raw_config)
+            if (
+                config["experiment_id"] != portfolio["experiment_id"]
+                or config["model_id"] != portfolio["registered_model_id"]
+                or config["portfolio_id"] != portfolio["portfolio_id"]
+            ):
+                raise ArtifactIntegrityError(
+                    f"Unified experiment config disagrees with metrics for '{variant}'"
+                )
+            rows.append(
+                {
+                    "experiment_id": portfolio["experiment_id"],
+                    "variant_id": variant,
+                    "registered_model_id": portfolio["registered_model_id"],
+                    "algorithm": record["algorithm"],
+                    "portfolio_id": portfolio["portfolio_id"],
+                    "symbol": config["symbol"],
+                    "evaluation_dates": config["evaluation_dates"],
+                    "ending_equity": portfolio["ending_equity"],
+                    "total_return": portfolio["total_return"],
+                    "maximum_drawdown": portfolio["maximum_drawdown"],
+                    "sharpe_ratio": portfolio["sharpe_ratio"],
+                    "number_of_trades": portfolio["number_of_trades"],
+                }
+            )
+        return {
+            **self._unified_context(comparison),
+            "total": len(rows),
+            "rows": rows,
+        }
+
+    def load_unified_experiment(
+        self, comparison_id: str, experiment_id: str
+    ) -> dict[str, Any]:
+        comparison = self._validate_unified_comparison(comparison_id)
+        record, config = self._unified_experiment_record(comparison, experiment_id)
+        holdout = record["holdout"]
+        raw_holdout = record["raw_holdout"]
+        portfolio = record["portfolio"]
+        cash_benchmark = record["benchmarks"].get("cash-only")
+        buy_hold_benchmark = record["benchmarks"].get("buy-and-hold")
+        if cash_benchmark is None or buy_hold_benchmark is None:
+            raise ArtifactIntegrityError(
+                "Unified comparison benchmark metrics are incomplete"
+            )
+        result = {
+            "schema_version": SCHEMA_VERSION,
+            "experiment_id": portfolio["experiment_id"],
+            "model_id": portfolio["registered_model_id"],
+            "portfolio_id": portfolio["portfolio_id"],
+            "prediction_metrics": {
+                "accuracy": holdout["accuracy"],
+                "precision": holdout["precision"],
+                "recall": holdout["recall"],
+                "f1": holdout["f1"],
+                "support": holdout["support"],
+                "positive_label": _strict_integer(
+                    raw_holdout.get("positive_label", 1),
+                    field="prediction_metrics.positive_label",
+                ),
+                "average": _require_string(
+                    raw_holdout.get("average", "binary"),
+                    field="prediction_metrics.average",
+                ),
+                "zero_division": _strict_integer(
+                    raw_holdout.get("zero_division", 0),
+                    field="prediction_metrics.zero_division",
+                ),
+            },
+            "initial_equity": portfolio["initial_equity"],
+            "ending_equity": portfolio["ending_equity"],
+            "total_return": portfolio["total_return"],
+            "maximum_drawdown": portfolio["maximum_drawdown"],
+            "volatility": portfolio["volatility"],
+            "sharpe_ratio": portfolio["sharpe_ratio"],
+            "number_of_trades": portfolio["number_of_trades"],
+            "win_rate": portfolio["win_rate"],
+            "average_gain": portfolio["average_gain"],
+            "average_loss": portfolio["average_loss"],
+            "turnover": portfolio["turnover"],
+            "fees_paid": portfolio["fees_paid"],
+            "time_in_market": portfolio["time_in_market"],
+            "comparison_with_buy_and_hold": portfolio["excess_return_vs_buy_and_hold"],
+            "benchmark_comparison": {
+                "cash_only": {
+                    "portfolio_id": config["benchmark_portfolio_ids"]["cash_only"],
+                    "ending_equity": cash_benchmark["ending_equity"],
+                    "total_return": cash_benchmark["total_return"],
+                },
+                "buy_and_hold": {
+                    "portfolio_id": config["benchmark_portfolio_ids"]["buy_and_hold"],
+                    "ending_equity": buy_hold_benchmark["ending_equity"],
+                    "total_return": buy_hold_benchmark["total_return"],
+                },
+                "excess_return_vs_cash_only": portfolio["excess_return_vs_cash_only"],
+                "excess_return_vs_buy_and_hold": portfolio[
+                    "excess_return_vs_buy_and_hold"
+                ],
+            },
+        }
+        return {
+            **self._unified_context(comparison),
+            "variant_id": record["variant_id"],
+            "algorithm": record["algorithm"],
+            "configuration": config,
+            "result": result,
+            "actual_class_usage": ACTUAL_CLASS_LIMITATION,
+        }
+
+    def load_unified_trades(
+        self,
+        comparison_id: str,
+        experiment_id: str,
+        *,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        comparison = self._validate_unified_comparison(comparison_id)
+        record, config = self._unified_experiment_record(comparison, experiment_id)
+        relative = f"evidence/portfolios/{record['variant_id']}/trades.csv"
+        rows = self._parse_trades(
+            self._unified_portfolio_csv(
+                comparison, relative, required_columns=_TRADE_COLUMNS
+            ),
+            artifact=relative,
+        )
+        if any(row["portfolio_id"] != config["portfolio_id"] for row in rows):
+            raise ArtifactIntegrityError(
+                "Unified trade portfolio identity disagrees with experiment config"
+            )
+        return {
+            **self._unified_context(comparison),
+            "experiment_id": config["experiment_id"],
+            "actual_class_usage": ACTUAL_CLASS_LIMITATION,
+            **_paginate(rows, limit=limit, offset=offset),
+        }
+
+    def load_unified_snapshots(
+        self,
+        comparison_id: str,
+        experiment_id: str,
+        *,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        comparison = self._validate_unified_comparison(comparison_id)
+        record, config = self._unified_experiment_record(comparison, experiment_id)
+        relative = f"evidence/portfolios/{record['variant_id']}/portfolio_snapshots.csv"
+        rows = self._parse_snapshots(
+            self._unified_portfolio_csv(
+                comparison, relative, required_columns=_SNAPSHOT_COLUMNS
+            ),
+            artifact=relative,
+        )
+        if any(row["portfolio_id"] != config["portfolio_id"] for row in rows):
+            raise ArtifactIntegrityError(
+                "Unified snapshot portfolio identity disagrees with experiment config"
+            )
+        return {
+            **self._unified_context(comparison),
+            "experiment_id": config["experiment_id"],
+            **_paginate(rows, limit=limit, offset=offset),
+        }
+
+    def load_unified_benchmarks(
+        self,
+        comparison_id: str,
+        experiment_id: str,
+        *,
+        limit: int,
+        offset: int,
+    ) -> dict[str, Any]:
+        comparison = self._validate_unified_comparison(comparison_id)
+        record, config = self._unified_experiment_record(comparison, experiment_id)
+        cash_benchmark = record["benchmarks"].get("cash-only")
+        buy_hold_benchmark = record["benchmarks"].get("buy-and-hold")
+        if cash_benchmark is None or buy_hold_benchmark is None:
+            raise ArtifactIntegrityError(
+                "Unified comparison benchmark metrics are incomplete"
+            )
+        base = f"evidence/portfolios/{record['variant_id']}/benchmarks"
+        cash_rows = self._parse_snapshots(
+            self._unified_portfolio_csv(
+                comparison,
+                f"{base}/cash_only_snapshots.csv",
+                required_columns=_SNAPSHOT_COLUMNS,
+            ),
+            artifact=f"{base}/cash_only_snapshots.csv",
+        )
+        buy_hold_rows = self._parse_snapshots(
+            self._unified_portfolio_csv(
+                comparison,
+                f"{base}/buy_and_hold_snapshots.csv",
+                required_columns=_SNAPSHOT_COLUMNS,
+            ),
+            artifact=f"{base}/buy_and_hold_snapshots.csv",
+        )
+        buy_hold_trades = self._parse_trades(
+            self._unified_portfolio_csv(
+                comparison,
+                f"{base}/buy_and_hold_trades.csv",
+                required_columns=_TRADE_COLUMNS,
+            ),
+            artifact=f"{base}/buy_and_hold_trades.csv",
+        )
+        cash_portfolio_id = config["benchmark_portfolio_ids"]["cash_only"]
+        buy_hold_portfolio_id = config["benchmark_portfolio_ids"]["buy_and_hold"]
+        if (
+            any(row["portfolio_id"] != cash_portfolio_id for row in cash_rows)
+            or any(row["portfolio_id"] != buy_hold_portfolio_id for row in buy_hold_rows)
+            or any(
+                row["portfolio_id"] != buy_hold_portfolio_id for row in buy_hold_trades
+            )
+        ):
+            raise ArtifactIntegrityError(
+                "Unified benchmark identities disagree with experiment config"
+            )
+        return {
+            **self._unified_context(comparison),
+            "experiment_id": config["experiment_id"],
+            "cash_only": {
+                "portfolio_id": cash_portfolio_id,
+                "ending_equity": cash_benchmark["ending_equity"],
+                "total_return": cash_benchmark["total_return"],
+                **_paginate(cash_rows, limit=limit, offset=offset),
+            },
+            "buy_and_hold": {
+                "portfolio_id": buy_hold_portfolio_id,
+                "ending_equity": buy_hold_benchmark["ending_equity"],
+                "total_return": buy_hold_benchmark["total_return"],
+                **_paginate(buy_hold_rows, limit=limit, offset=offset),
+            },
+            "buy_and_hold_trades": {
+                "portfolio_id": buy_hold_portfolio_id,
+                **_paginate(buy_hold_trades, limit=limit, offset=offset),
+            },
         }
 
 

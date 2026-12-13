@@ -1,4 +1,4 @@
-import type { CoreRunData } from "../api/types";
+import type { CoreRunData, UnifiedComparisonData } from "../api/types";
 import {
   formatDate,
   formatInteger,
@@ -10,26 +10,100 @@ import {
 
 interface OverviewViewProps {
   data: CoreRunData;
+  unified?: UnifiedComparisonData | null;
 }
 
-export function OverviewView({ data }: OverviewViewProps) {
+export function OverviewView({ data, unified = null }: OverviewViewProps) {
   const { detail, summary } = data;
   const splitCounts = data.models.rows[0];
   const assumptions = detail.shared_experiment_assumptions;
-  const bestValidation = summary.best_validation_prediction_model;
-  const bestPortfolio = summary.best_test_period_simulated_portfolio;
-  const lowestDrawdown = summary.lowest_drawdown_portfolio;
-  const buyAndHold = summary.buy_and_hold_result;
+
+  const unifiedOutcomes = unified?.summary.reported_outcomes ?? null;
+  const unifiedBestValidationModel = unified
+    ? unified.detail.models.find(
+        (model) =>
+          model.variant_id === unifiedOutcomes?.validation_selected_model.variant_id,
+      ) ?? null
+    : null;
+  const unifiedBestPortfolioMetric = unified
+    ? unified.portfolioMetrics.models.find(
+        (row) =>
+          row.variant_id ===
+          unifiedOutcomes?.best_simulated_model_portfolio.variant_id,
+      ) ?? null
+    : null;
+
+  const bestValidation = unifiedOutcomes
+    ? {
+        model_id: unifiedOutcomes.validation_selected_model.variant_id,
+        algorithm: unifiedBestValidationModel?.algorithm ?? "model",
+        validation_balanced_accuracy:
+          unifiedOutcomes.validation_selected_model.balanced_accuracy,
+        validation_f1: unifiedOutcomes.validation_selected_model.f1,
+        selection_basis: unifiedOutcomes.validation_selected_model.criterion,
+      }
+    : summary.best_validation_prediction_model;
+
+  const bestPortfolio = unifiedOutcomes
+    ? {
+        model_id: unifiedOutcomes.best_simulated_model_portfolio.variant_id,
+        ending_portfolio_value:
+          unifiedOutcomes.best_simulated_model_portfolio.ending_equity,
+        total_return: unifiedOutcomes.best_simulated_model_portfolio.total_return,
+        sharpe_ratio: unifiedBestPortfolioMetric?.sharpe_ratio ?? null,
+        selection_basis: unifiedOutcomes.best_simulated_model_portfolio.criterion,
+      }
+    : summary.best_test_period_simulated_portfolio;
+
+  const lowestDrawdown = unifiedOutcomes
+    ? {
+        model_id: unifiedOutcomes.lowest_drawdown_model_portfolio.variant_id,
+        maximum_drawdown:
+          unifiedOutcomes.lowest_drawdown_model_portfolio.maximum_drawdown,
+        total_return:
+          unifiedOutcomes.lowest_drawdown_model_portfolio.total_return,
+      }
+    : summary.lowest_drawdown_portfolio;
+
+  const buyAndHold = unifiedOutcomes
+    ? {
+        ending_portfolio_value: unifiedOutcomes.buy_and_hold_result.ending_equity,
+        total_return: unifiedOutcomes.buy_and_hold_result.total_return,
+        maximum_drawdown: unifiedOutcomes.buy_and_hold_result.maximum_drawdown,
+        fees_paid: unifiedOutcomes.buy_and_hold_result.fees_paid,
+      }
+    : summary.buy_and_hold_result;
+
+  const anyBeatBuyAndHold = unifiedOutcomes
+    ? unifiedOutcomes.any_model_beat_buy_and_hold.value
+    : summary.any_model_portfolio_beat_buy_and_hold;
+
+  const validationScope = unified?.commonDateContract.validation ?? null;
+  const holdoutScope = unified?.commonDateContract.shared_project_holdout ?? null;
+  const featureStart = holdoutScope?.feature_start ?? detail.evaluation_dates.feature_start;
+  const featureEnd = holdoutScope?.feature_end ?? detail.evaluation_dates.feature_end;
+  const targetStart = holdoutScope?.target_start ?? detail.evaluation_dates.target_start;
+  const targetEnd = holdoutScope?.target_end ?? detail.evaluation_dates.target_end;
+  const validationCount = validationScope?.common_count ?? splitCounts?.validation_count;
+  const holdoutCount = holdoutScope?.common_count ?? splitCounts?.test_count;
+  const comparedModelIds = unified
+    ? unified.detail.models.map((model) => model.variant_id)
+    : detail.model_variants;
 
   return (
     <section className="view overview-view" aria-labelledby="overview-title">
       <header className="view-header">
         <div>
-          <p className="eyebrow">Completed vertical slice</p>
+          <p className="eyebrow">
+            {unified
+              ? `Unified ${comparedModelIds.length}-model comparison`
+              : "Completed vertical slice"}
+          </p>
           <h1 id="overview-title">PAISA — Predictive AI Stock Assessment</h1>
           <p className="view-description">
-            A read-only view of the selected OGDC model evaluation and its
-            independently simulated portfolios.
+            {unified
+              ? `A read-only view of all ${comparedModelIds.length} OGDC models (${comparedModelIds.join(", ")}) evaluated on the same common validation and shared project holdout windows.`
+              : "A read-only view of the selected OGDC model evaluation and its independently simulated portfolios."}
           </p>
         </div>
         <span className="status-badge" aria-label={`Run status: ${detail.status}`}>
@@ -38,7 +112,7 @@ export function OverviewView({ data }: OverviewViewProps) {
       </header>
 
       <aside className="disclaimer" aria-label="Academic simulation disclaimer">
-        {summary.disclaimer}
+        {unified?.summary.disclaimer ?? summary.disclaimer}
       </aside>
 
       <section className="panel" aria-labelledby="run-context-title">
@@ -52,6 +126,18 @@ export function OverviewView({ data }: OverviewViewProps) {
           <div>
             <dt>Selected run ID</dt>
             <dd className="identifier">{detail.run_id}</dd>
+          </div>
+          {unified ? (
+            <div>
+              <dt>Unified comparison ID</dt>
+              <dd className="identifier">{unified.detail.comparison_id}</dd>
+            </div>
+          ) : null}
+          <div>
+            <dt>Models compared</dt>
+            <dd>
+              {formatInteger(comparedModelIds.length)} ({comparedModelIds.join(", ")})
+            </dd>
           </div>
           <div>
             <dt>Symbol</dt>
@@ -85,28 +171,32 @@ export function OverviewView({ data }: OverviewViewProps) {
               </time>
             </dd>
           </div>
+          {validationScope ? (
+            <div>
+              <dt>Common validation target period</dt>
+              <dd>
+                <time dateTime={validationScope.target_start}>
+                  {formatDate(validationScope.target_start)}
+                </time>{" "}
+                –{" "}
+                <time dateTime={validationScope.target_end}>
+                  {formatDate(validationScope.target_end)}
+                </time>
+              </dd>
+            </div>
+          ) : null}
           <div>
-            <dt>Test feature period</dt>
+            <dt>{unified ? "Shared holdout feature period" : "Test feature period"}</dt>
             <dd>
-              <time dateTime={detail.evaluation_dates.feature_start}>
-                {formatDate(detail.evaluation_dates.feature_start)}
-              </time>{" "}
-              –{" "}
-              <time dateTime={detail.evaluation_dates.feature_end}>
-                {formatDate(detail.evaluation_dates.feature_end)}
-              </time>
+              <time dateTime={featureStart}>{formatDate(featureStart)}</time> –{" "}
+              <time dateTime={featureEnd}>{formatDate(featureEnd)}</time>
             </dd>
           </div>
           <div>
-            <dt>Test target period</dt>
+            <dt>{unified ? "Shared holdout target period" : "Test target period"}</dt>
             <dd>
-              <time dateTime={detail.evaluation_dates.target_start}>
-                {formatDate(detail.evaluation_dates.target_start)}
-              </time>{" "}
-              –{" "}
-              <time dateTime={detail.evaluation_dates.target_end}>
-                {formatDate(detail.evaluation_dates.target_end)}
-              </time>
+              <time dateTime={targetStart}>{formatDate(targetStart)}</time> –{" "}
+              <time dateTime={targetEnd}>{formatDate(targetEnd)}</time>
             </dd>
           </div>
         </dl>
@@ -117,18 +207,18 @@ export function OverviewView({ data }: OverviewViewProps) {
             <strong>{formatInteger(splitCounts?.train_count)}</strong>
           </article>
           <article className="metric-card">
-            <p>Validation observations</p>
-            <strong>{formatInteger(splitCounts?.validation_count)}</strong>
+            <p>{unified ? "Common validation observations" : "Validation observations"}</p>
+            <strong>{formatInteger(validationCount)}</strong>
           </article>
           <article className="metric-card">
-            <p>Test observations</p>
-            <strong>{formatInteger(splitCounts?.test_count)}</strong>
+            <p>{unified ? "Shared project holdout observations" : "Test observations"}</p>
+            <strong>{formatInteger(holdoutCount)}</strong>
           </article>
         </div>
         <p className="supporting-copy">
-          These chronological split counts are shared by the model variants in
-          this run. The selected test window remains separate from model
-          selection.
+          {unified
+            ? `All ${comparedModelIds.length} models are scored on the exact same common validation and shared project holdout dates from ${unified.detail.comparison_id}. The holdout window remains separate from model selection.`
+            : "These chronological split counts are shared by the model variants in this run. The selected test window remains separate from model selection."}
         </p>
       </section>
 
@@ -226,10 +316,10 @@ export function OverviewView({ data }: OverviewViewProps) {
           <article className="metric-card result-card result-card--wide">
             <p className="card-label">Any model beat buy-and-hold?</p>
             <h3>
-              {summary.any_model_portfolio_beat_buy_and_hold ? "Yes" : "No"}
+              {anyBeatBuyAndHold ? "Yes" : "No"}
             </h3>
             <p>
-              {summary.any_model_portfolio_beat_buy_and_hold
+              {anyBeatBuyAndHold
                 ? "At least one model portfolio exceeded the controlled buy-and-hold total return over the common test window."
                 : "No model portfolio exceeded the controlled buy-and-hold total return over the common test window."}
             </p>

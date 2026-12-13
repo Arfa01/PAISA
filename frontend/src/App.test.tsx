@@ -6,13 +6,19 @@ import { describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { ApiError, PaisaApiClient } from "./api/client";
 import {
+  COMPARISON_ID,
   DISCLAIMER,
   OTHER_RUN_ID,
   RUN_ID,
+  makeBenchmarksResponse,
   makeCoreRunData,
+  makeExperimentDetail,
   makeMockClient,
   makeRunList,
   makeRunListItem,
+  makeSnapshotsResponse,
+  makeTradesResponse,
+  makeUnifiedComparisonData,
 } from "./test/fixtures";
 
 function deferred<T>() {
@@ -398,5 +404,168 @@ describe("PAISA dashboard shell", () => {
     );
     expect(container).not.toHaveTextContent(unsafePath);
     expect(screen.queryByText(RUN_ID)).not.toBeInTheDocument();
+  });
+
+  it("shows all six models from the bound unified comparison across Overview, Model, Portfolio, and Experiment tabs", async () => {
+    const user = userEvent.setup();
+    const unified = makeUnifiedComparisonData(COMPARISON_ID);
+    unified.sources.sources[1]!.run_id = RUN_ID;
+    unified.summary.reported_outcomes.validation_selected_model = {
+      ...unified.summary.reported_outcomes.validation_selected_model,
+      variant_id: "M-005",
+      registered_model_id: unified.detail.models[4]!.registered_model_id,
+      balanced_accuracy: 0.5741,
+      f1: 0.6068,
+    };
+    const unifiedContext = {
+      schema_version: "1.0",
+      comparison_id: COMPARISON_ID,
+      status: "PASS" as const,
+      symbol: "OGDC" as const,
+      holdout_term: "shared project holdout" as const,
+      outcomes_are_not_combined: true as const,
+      limitations: unified.detail.limitations,
+      disclaimer: DISCLAIMER,
+    };
+    const unifiedExperiments = {
+      ...unifiedContext,
+      total: 6,
+      rows: unified.portfolioMetrics.models.map((row, index) => ({
+        experiment_id: row.experiment_id,
+        variant_id: row.variant_id,
+        registered_model_id: row.registered_model_id,
+        algorithm: unified.detail.models[index]!.algorithm,
+        portfolio_id: row.portfolio_id,
+        symbol: "OGDC",
+        evaluation_dates: {
+          feature_start: "2025-12-15",
+          feature_end: "2026-09-14",
+          target_start: "2025-12-16",
+          target_end: "2026-09-15",
+        },
+        ending_equity: row.ending_equity,
+        total_return: row.total_return,
+        maximum_drawdown: row.maximum_drawdown,
+        sharpe_ratio: row.sharpe_ratio,
+        number_of_trades: row.number_of_trades,
+      })),
+    };
+    const allEightSeries = [
+      ...unified.portfolioMetrics.models.map((row) => ({
+        series_id: row.variant_id,
+        portfolio_type: "model",
+        model_id: row.variant_id,
+        portfolio_id: row.portfolio_id,
+      })),
+      {
+        series_id: "CASH-ONLY",
+        portfolio_type: "cash_only",
+        model_id: null,
+        portfolio_id: "cash-only",
+      },
+      {
+        series_id: "BUY-AND-HOLD",
+        portfolio_type: "buy_and_hold",
+        model_id: null,
+        portfolio_id: "buy-and-hold",
+      },
+    ];
+    const unifiedEquity = allEightSeries.map((series) => ({
+      date: "2025-12-16",
+      ...series,
+      cash: "100000.00",
+      shares: 0,
+      market_price: "250.00",
+      total_equity: "100000.00",
+      drawdown: 0,
+    }));
+    const unifiedDrawdowns = allEightSeries.map((series) => ({
+      date: "2025-12-16",
+      ...series,
+      drawdown: 0,
+    }));
+
+    const client = makeMockClient();
+    vi.mocked(client.getUnifiedComparisonData).mockResolvedValue(unified);
+    const extendedClient = Object.assign(client, {
+      getAllUnifiedEquityCurves: vi.fn().mockResolvedValue(unifiedEquity),
+      getAllUnifiedDrawdowns: vi.fn().mockResolvedValue(unifiedDrawdowns),
+      getUnifiedExperiments: vi.fn().mockResolvedValue(unifiedExperiments),
+      getUnifiedExperiment: vi.fn(
+        async (_comparisonId: string, experimentId: string) => {
+          const variant =
+            unifiedExperiments.rows.find((r) => r.experiment_id === experimentId)
+              ?.variant_id ?? "M-001";
+          const base = makeExperimentDetail(RUN_ID, experimentId, variant);
+          return {
+            ...unifiedContext,
+            variant_id: variant,
+            algorithm: variant === "M-005" || variant === "M-006" ? "lstm" : "random_forest",
+            configuration: base.configuration,
+            result: base.result,
+            actual_class_usage: base.actual_class_usage,
+          };
+        },
+      ),
+      getUnifiedTrades: vi.fn(
+        async (_comparisonId: string, experimentId: string, _limit: number, offset: number) => ({
+          ...makeTradesResponse(offset, experimentId, RUN_ID),
+          ...unifiedContext,
+        }),
+      ),
+      getUnifiedSnapshots: vi.fn(
+        async (_comparisonId: string, experimentId: string) => ({
+          ...makeSnapshotsResponse(experimentId, RUN_ID),
+          ...unifiedContext,
+        }),
+      ),
+      getUnifiedBenchmarks: vi.fn(
+        async (_comparisonId: string, experimentId: string) => ({
+          ...makeBenchmarksResponse(experimentId, RUN_ID),
+          ...unifiedContext,
+        }),
+      ),
+    });
+
+    render(<App client={extendedClient} />);
+
+    // 01 Overview picks M-005 from all six models and shows comparison ID.
+    expect(await within(screen.getByRole("main")).findByText(COMPARISON_ID)).toBeInTheDocument();
+    expect(within(screen.getByRole("main")).getByText("M-005")).toBeInTheDocument();
+    expect(within(screen.getByRole("main")).getByText(/6 \(M-001.*M-006\)/)).toBeInTheDocument();
+
+    // 06 Model comparison shows all six models.
+    await user.click(screen.getByRole("button", { name: /Model comparison/ }));
+    const modelTable = await screen.findByRole("table", {
+      name: "Validation and test prediction metrics by model",
+    });
+    for (const id of ["M-001", "M-002", "M-003", "M-004", "M-005", "M-006"]) {
+      expect(within(modelTable).getByRole("row", { name: new RegExp(id) })).toBeInTheDocument();
+    }
+
+    // 07 Portfolio comparison shows all six models + 2 benchmarks (8 chart traces).
+    await user.click(screen.getByRole("button", { name: /Portfolio comparison/ }));
+    const portfolioTable = await screen.findByRole("table", {
+      name: "Model portfolio and benchmark performance metrics",
+    });
+    for (const id of ["M-001", "M-002", "M-003", "M-004", "M-005", "M-006", "CASH-ONLY", "BUY-AND-HOLD"]) {
+      expect(within(portfolioTable).getByRole("row", { name: new RegExp(id) })).toBeInTheDocument();
+    }
+    const charts = await screen.findAllByTestId("plotly-chart");
+    expect(charts).toHaveLength(2);
+    expect(charts[0]).toHaveAttribute("data-trace-count", "8");
+    expect(charts[1]).toHaveAttribute("data-trace-count", "8");
+
+    // 08 Experiment detail allows selecting M-005 (LSTM) and loads unified detail.
+    await user.click(screen.getByRole("button", { name: /Experiment detail/ }));
+    const selector = await screen.findByRole("combobox", { name: "Experiment" });
+    expect(within(selector).getAllByRole("option")).toHaveLength(6);
+    await user.selectOptions(selector, "experiment-m-005");
+    expect(await screen.findByText("registered-m-005")).toBeInTheDocument();
+    expect(extendedClient.getUnifiedExperiment).toHaveBeenLastCalledWith(
+      COMPARISON_ID,
+      "experiment-m-005",
+      expect.any(AbortSignal),
+    );
   });
 });

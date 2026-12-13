@@ -332,25 +332,25 @@ function validatePageSize(
 export const equityCurvesSchema = pageSchema(equityCurveRowSchema).superRefine(validatePageSize);
 export const drawdownsSchema = pageSchema(drawdownRowSchema).superRefine(validatePageSize);
 
+export const experimentListRowSchema = z.object({
+  experiment_id: text,
+  variant_id: text,
+  registered_model_id: text,
+  algorithm: text,
+  portfolio_id: text,
+  symbol: text,
+  evaluation_dates: evaluationDateRangeSchema,
+  ending_equity: money,
+  total_return: finite,
+  maximum_drawdown: finite,
+  sharpe_ratio: nullableFinite,
+  number_of_trades: nonNegativeInteger,
+});
+
 export const experimentsSchema = requireExactRowCount(z.object({
   ...runContextShape,
   total: nonNegativeInteger,
-  rows: z.array(
-    z.object({
-      experiment_id: text,
-      variant_id: text,
-      registered_model_id: text,
-      algorithm: text,
-      portfolio_id: text,
-      symbol: text,
-      evaluation_dates: evaluationDateRangeSchema,
-      ending_equity: money,
-      total_return: finite,
-      maximum_drawdown: finite,
-      sharpe_ratio: nullableFinite,
-      number_of_trades: nonNegativeInteger,
-    }),
-  ).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  rows: z.array(experimentListRowSchema).max(MAX_UNPAGINATED_COLLECTION_SIZE),
 }));
 
 const experimentConfigurationSchema = z.object({
@@ -1275,4 +1275,247 @@ export const unifiedConfusionMatricesSchema = z.object({
       break;
     }
   }
+});
+
+export const predictionSchema = z.object({
+  ticker: text,
+  as_of_date: isoDate,
+  data_provider: text.nullable().optional(),
+  model: text,
+  prediction: z.object({
+    target: text,
+    predicted_direction: z.enum(["up", "down"]),
+    predicted_class: z.union([z.literal(0), z.literal(1)]),
+    confidence: probability,
+    class_probabilities: z.object({
+      down: probability,
+      up: nullableProbability,
+    }),
+  }),
+  explanation: z.object({
+    method: text,
+    top_factors: z.array(
+      z.object({
+        feature: text,
+        importance: nonNegativeFinite,
+        latest_value: nullableFinite,
+      }),
+    ).max(20),
+  }),
+  disclaimer: text,
+});
+
+const sentimentLabel = z.enum(["negative", "neutral", "positive"]);
+
+export const newsSchema = z.object({
+  ticker: text,
+  count: nonNegativeInteger,
+  linked_count: nonNegativeInteger,
+  sentiment_counts: z.object({
+    negative: nonNegativeInteger,
+    neutral: nonNegativeInteger,
+    positive: nonNegativeInteger,
+    unscored: nonNegativeInteger,
+  }),
+  articles: z.array(
+    z.object({
+      article_id: text,
+      title: text,
+      source_name: text,
+      url: z.string().url().nullable(),
+      published_at: text.nullable(),
+      linked_to_ticker: z.boolean(),
+      sentiment: z
+        .object({
+          label: sentimentLabel,
+          probability,
+          negative: probability,
+          neutral: probability,
+          positive: probability,
+        })
+        .nullable(),
+    }),
+  ).max(100),
+  note: text,
+});
+
+// SHAP / Expected Gradients explanations (M-001 to M-006), served from verified XAI packs.
+const explanationRunId = z.string().regex(/^XAI-\d{8}-\d{6}-OGDC-(?:tree|lstm)-v1(?:-[a-z0-9][a-z0-9-]*)?$/);
+const explainedModelId = z.enum(["M-001", "M-002", "M-003", "M-004", "M-005", "M-006"]);
+
+export const explanationRunListSchema = z.object({
+  runs: z.array(z.object({ run_id: explanationRunId })).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  default_run_id: explanationRunId.nullable(),
+  disclaimer: text,
+});
+
+const explanationFeatureSchema = z.object({
+  feature_name: text,
+  rank: integer.positive(),
+  mean_absolute_shap_value: nonNegativeFinite,
+  signed_mean_shap_value: finite,
+  share_of_total_absolute_attribution: probability,
+  positive_contribution_count: nonNegativeInteger,
+  negative_contribution_count: nonNegativeInteger,
+});
+
+export const explanationDetailSchema = z.object({
+  run_id: explanationRunId,
+  companion_lstm_run_id: explanationRunId.nullable().optional(),
+  status: z.literal("PASS"),
+  integrity_status: z.literal("PASS"),
+  authentication_status: z.enum(["AUTHENTICATED", "NOT_AUTHENTICATED"]),
+  artifact_manifest_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  created_at: text,
+  shap_version: text,
+  ticker: text,
+  holdout_terminology: text,
+  sources: z.object({
+    model_training: text,
+    unified_comparison: text,
+    vertical_slice: text,
+    lstm_experiment: text.nullable().optional(),
+  }),
+  row_count: integer.positive(),
+  target_dates: z.array(isoDate).min(1).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  models: z
+    .array(
+      z.object({
+        model_id: explainedModelId,
+        registered_model_id: text,
+        algorithm: text,
+        explainer_method: text.optional(),
+        expected_value: probability,
+        maximum_absolute_additivity_error: nonNegativeFinite,
+        additivity_tolerance: nonNegativeFinite,
+        features: z.array(explanationFeatureSchema).min(1).max(200),
+      }),
+    )
+    .min(1)
+    .max(6),
+  cross_model: z
+    .array(
+      z.object({
+        feature_name: text,
+        ranks: z.record(explainedModelId, integer.positive()),
+        rank_range: nonNegativeInteger,
+      }),
+    )
+    .max(200),
+  limitations: z.array(text),
+  interpretation_policy: text,
+  disclaimer: text,
+});
+
+export const localExplanationSchema = z.object({
+  run_id: explanationRunId,
+  source_pack_run_id: explanationRunId.optional(),
+  model_id: explainedModelId,
+  registered_model_id: text,
+  algorithm: text,
+  explainer_method: text.optional(),
+  feature_date: isoDate,
+  target_date: isoDate,
+  expected_value: probability,
+  probability_up: probability,
+  predicted_class: z.union([z.literal(0), z.literal(1)]),
+  actual_class: z.union([z.literal(0), z.literal(1)]),
+  additivity_error: finite,
+  contributions: z
+    .array(
+      z.object({
+        feature_name: text,
+        feature_value: finite,
+        shap_value: finite,
+        rank: integer.positive(),
+      }),
+    )
+    .min(1)
+    .max(200),
+  interpretation_policy: text,
+  disclaimer: text,
+});
+
+export type ExplanationRunList = z.infer<typeof explanationRunListSchema>;
+export type ExplanationDetail = z.infer<typeof explanationDetailSchema>;
+export type LocalExplanation = z.infer<typeof localExplanationSchema>;
+
+function unifiedPageSchema<T extends z.ZodTypeAny>(rowSchema: T) {
+  return z.object({
+    ...unifiedContextShape,
+    total: nonNegativeInteger,
+    limit: integer.positive().max(MAX_TABLE_PAGE_SIZE),
+    offset: nonNegativeInteger,
+    rows: z.array(rowSchema).max(MAX_TABLE_PAGE_SIZE),
+  });
+}
+
+export const unifiedEquityCurvesSchema =
+  unifiedPageSchema(equityCurveRowSchema).superRefine(validatePageSize);
+
+export const unifiedDrawdownsSchema =
+  unifiedPageSchema(drawdownRowSchema).superRefine(validatePageSize);
+
+export const unifiedExperimentsSchema = requireExactRowCount(
+  z.object({
+    ...unifiedContextShape,
+    total: nonNegativeInteger,
+    rows: z.array(experimentListRowSchema).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  }),
+);
+
+export const unifiedExperimentDetailSchema = z
+  .object({
+    ...unifiedContextShape,
+    variant_id: text,
+    algorithm: text,
+    configuration: experimentConfigurationSchema,
+    result: experimentResultSchema,
+    actual_class_usage: text,
+  })
+  .superRefine((value, context) => {
+    if (value.configuration.experiment_id !== value.result.experiment_id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "experiment identifiers must agree",
+        path: ["result", "experiment_id"],
+      });
+    }
+  });
+
+export const unifiedTradesSchema = unifiedPageSchema(tradeRowSchema)
+  .extend({
+    experiment_id: text,
+    actual_class_usage: text,
+  })
+  .superRefine(validatePageSize);
+
+export const unifiedSnapshotsSchema = unifiedPageSchema(snapshotRowSchema)
+  .extend({
+    experiment_id: text,
+  })
+  .superRefine(validatePageSize);
+
+export const unifiedBenchmarksSchema = z.object({
+  ...unifiedContextShape,
+  experiment_id: text,
+  cash_only: benchmarkSnapshotSeriesSchema,
+  buy_and_hold: benchmarkSnapshotSeriesSchema,
+  buy_and_hold_trades: z
+    .object({
+      portfolio_id: text,
+      total: nonNegativeInteger,
+      limit: integer.positive().max(MAX_TABLE_PAGE_SIZE),
+      offset: nonNegativeInteger,
+      rows: z.array(tradeRowSchema).max(MAX_TABLE_PAGE_SIZE),
+    })
+    .superRefine((value, context) => {
+      if (value.rows.length > value.limit) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "rows must not exceed limit",
+          path: ["rows"],
+        });
+      }
+    }),
 });

@@ -8,6 +8,7 @@ only after all four model experiments and the combined reports succeed.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import os
@@ -73,7 +74,10 @@ ACADEMIC_DISCLAIMER = "Academic simulation; not financial advice."
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _REQUIRED_PRICE_COLUMNS = {"date", "ticker", "open", "close", "volume", "source"}
-_REAL_PRICE_SOURCES = {"psx_dps", "pypsx_toolkit"}
+_REAL_PRICE_SOURCES = {"psx_dps", "pypsx_toolkit", "pypsx_api"}
+# CLI provider name -> source_name recorded in pipeline metadata.
+LIVE_PRICE_PROVIDERS = {"pypsx-api": "pypsx_api", "psx-dps": "psx_dps"}
+DEFAULT_LIVE_PROVIDER = "pypsx-api"
 _NON_REAL_SOURCE_MARKERS = ("sample", "synthetic", "fixture", "mock", "test")
 _EXPERIMENT_ARTIFACT_FILES = {
     "config.json",
@@ -624,15 +628,23 @@ def acquire_live_ogdc_prices(
     symbol: str,
     start: str,
     work_dir: str | Path,
+    provider_name: str = DEFAULT_LIVE_PROVIDER,
 ) -> PriceAcquisition:
-    """Fetch and clean OGDC with the real PSX DPS provider exactly once."""
+    """Fetch and clean OGDC with one real live provider exactly once."""
+
+    expected_source = LIVE_PRICE_PROVIDERS.get(provider_name)
+    if expected_source is None:
+        raise ValueError(
+            f"Unknown live price provider {provider_name!r}; "
+            f"use one of {sorted(LIVE_PRICE_PROVIDERS)}"
+        )
 
     acquisition_root = Path(work_dir).resolve()
     acquisition_root.mkdir(parents=True, exist_ok=False)
     try:
         metadata = run_v0_pipeline(
             symbols=[symbol],
-            provider_name="psx-dps",
+            provider_name=provider_name,
             start=date.fromisoformat(start),
             train=False,
             data_dir=acquisition_root / "data",
@@ -644,19 +656,19 @@ def acquire_live_ogdc_prices(
         # from later validation/programming errors so only an unavailable live
         # source is allowed to open the cached-real fallback path.
         raise LiveAcquisitionError(
-            f"Live PSX DPS acquisition failed for {symbol}: {exc}"
+            f"Live {provider_name} acquisition failed for {symbol}: {exc}"
         ) from exc
     prices_path = acquisition_root / "data" / "processed" / "psx_prices.csv"
     provenance_path = acquisition_root / "data" / "processed" / "pipeline_metadata.json"
     provider = str(metadata.get("provider", ""))
-    if provider != "psx_dps":
+    if provider != expected_source:
         raise ValueError(
-            f"Live acquisition must use provider 'psx_dps'; received {provider!r}"
+            f"Live acquisition must use provider {expected_source!r}; received {provider!r}"
         )
     return PriceAcquisition(
         prices_path=prices_path,
         source=provider,
-        mode="live_psx_dps",
+        mode=f"live_{expected_source}",
         is_real_data=True,
         provenance_path=provenance_path,
     )
@@ -732,7 +744,7 @@ def _resolve_prices(
     except Exception:
         fallback_error = traceback.format_exc()
         raise LiveDataUnavailableError(
-            "Live PSX DPS acquisition failed and no validated real cached price "
+            "Live price acquisition failed and no validated real cached price "
             "file is available.\n\nLIVE ACQUISITION ERROR:\n"
             f"{live_error}\nCACHED FALLBACK ERROR:\n{fallback_error}"
         ) from None
@@ -1825,7 +1837,7 @@ def _rewrite_owned_training_paths(
             "input_snapshot_sha256": validated_prices.prices_sha256,
             "upstream_provenance_sha256": validated_prices.provenance_sha256,
             "vertical_slice_acquisition_mode": acquisition.mode,
-            "live_fetch_succeeded": acquisition.mode == "live_psx_dps",
+            "live_fetch_succeeded": acquisition.mode.startswith("live_"),
             "original_provider": validated_prices.original_provider
             or validated_prices.source,
             "legacy_metadata_preserved": validated_prices.legacy_metadata_preserved,
@@ -1867,12 +1879,14 @@ def run_ogdc_vertical_slice(
     acquire_fn: Callable[..., PriceAcquisition] | None = None,
     train_fn: Callable[..., Mapping[str, Any]] | None = None,
     backtest_fn: Callable[..., Any] | None = None,
+    live_provider: str = DEFAULT_LIVE_PROVIDER,
 ) -> dict[str, Any]:
     """Run and atomically publish the complete OGDC research workflow.
 
     Dependency-injection hooks are intended for offline fixture tests.  The
-    default path always attempts the real ``psx-dps`` provider first and only
-    accepts the canonical cache after strict real-source validation.
+    default path always attempts the real live provider (``live_provider``)
+    first and only accepts the canonical cache after strict real-source
+    validation.
     """
 
     repo = _repo_root()
@@ -1893,7 +1907,14 @@ def run_ogdc_vertical_slice(
             f"Vertical-slice run already exists; refusing to overwrite: {destination}"
         )
 
-    acquisition_callable = acquire_fn or acquire_live_ogdc_prices
+    if live_provider not in LIVE_PRICE_PROVIDERS:
+        raise ValueError(
+            f"Unknown live price provider {live_provider!r}; "
+            f"use one of {sorted(LIVE_PRICE_PROVIDERS)}"
+        )
+    acquisition_callable = acquire_fn or functools.partial(
+        acquire_live_ogdc_prices, provider_name=live_provider
+    )
     training_callable = train_fn or run_training_stage
     backtesting_callable = backtest_fn or run_experiment
     stage_dir = Path(tempfile.mkdtemp(prefix=f".{run_id}.tmp-", dir=output_root))
@@ -2141,7 +2162,7 @@ def run_ogdc_vertical_slice(
             "input_prices_sha256": input_validation.prices_sha256,
             "upstream_provenance_sha256": input_validation.provenance_sha256,
             "acquisition_mode": acquisition.mode,
-            "live_fetch_succeeded": acquisition.mode == "live_psx_dps",
+            "live_fetch_succeeded": acquisition.mode.startswith("live_"),
             "original_provider": input_validation.original_provider
             or input_validation.source,
             "legacy_metadata_preserved": input_validation.legacy_metadata_preserved,
@@ -2243,7 +2264,7 @@ def run_ogdc_vertical_slice(
                     "mode": acquisition.mode,
                     "acquisition_mode": acquisition.mode,
                     "is_real_data": acquisition.is_real_data,
-                    "live_fetch_succeeded": acquisition.mode == "live_psx_dps",
+                    "live_fetch_succeeded": acquisition.mode.startswith("live_"),
                     "original_provider": input_validation.original_provider
                     or frozen_validation.source,
                     "legacy_metadata_preserved": input_validation.legacy_metadata_preserved,

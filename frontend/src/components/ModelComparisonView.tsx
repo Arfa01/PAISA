@@ -3,18 +3,32 @@ import type { Data } from "plotly.js";
 import type {
   ModelMetricRow,
   ModelsResponse,
+  UnifiedComparisonData,
   VerticalSliceSummaryResponse,
 } from "../api/types";
-import { formatPercent, humanize } from "../utils/format";
+import { formatDate, formatInteger, formatPercent, humanize } from "../utils/format";
 import { Plot } from "./Plot";
 
 export interface ModelComparisonViewProps {
   models: ModelsResponse;
   summary: VerticalSliceSummaryResponse;
+  unified?: UnifiedComparisonData | null;
 }
-type MetricAccessor = (row: ModelMetricRow) => number | null;
 
-function metricPoints(rows: ModelMetricRow[], getValue: MetricAccessor) {
+interface ComparisonModelRow {
+  model_id: string;
+  registered_model_id: string;
+  algorithm: string;
+  validation_balanced_accuracy: number | null;
+  validation_f1: number;
+  test_accuracy: number;
+  test_balanced_accuracy: number | null;
+  test_f1: number;
+}
+
+type MetricAccessor = (row: ComparisonModelRow) => number | null;
+
+function metricPoints(rows: ComparisonModelRow[], getValue: MetricAccessor) {
   return rows.flatMap((row) => {
     const value = getValue(row);
     return typeof value === "number" && Number.isFinite(value)
@@ -24,7 +38,7 @@ function metricPoints(rows: ModelMetricRow[], getValue: MetricAccessor) {
 }
 
 function metricTrace(
-  rows: ModelMetricRow[],
+  rows: ComparisonModelRow[],
   name: string,
   color: string,
   getValue: MetricAccessor,
@@ -42,21 +56,83 @@ function metricTrace(
   };
 }
 
+function unifiedModelRows(unified: UnifiedComparisonData): ComparisonModelRow[] {
+  const validationById = new Map(
+    unified.validationMetrics.models.map((row) => [row.competitor_id, row]),
+  );
+  const holdoutById = new Map(
+    unified.predictionMetrics.models.map((row) => [row.competitor_id, row]),
+  );
+  return unified.detail.models.flatMap((identity) => {
+    const validation = validationById.get(identity.variant_id);
+    const holdout = holdoutById.get(identity.variant_id);
+    if (!validation || !holdout) return [];
+    return [
+      {
+        model_id: identity.variant_id,
+        registered_model_id: identity.registered_model_id,
+        algorithm: identity.algorithm,
+        validation_balanced_accuracy: validation.balanced_accuracy,
+        validation_f1: validation.f1,
+        test_accuracy: holdout.accuracy,
+        test_balanced_accuracy: holdout.balanced_accuracy,
+        test_f1: holdout.f1,
+      },
+    ];
+  });
+}
+
 export function ModelComparisonView({
   models,
   summary,
+  unified = null,
 }: ModelComparisonViewProps) {
-  const validationModel = summary.best_validation_prediction_model;
-  const portfolioModel = summary.best_test_period_simulated_portfolio;
+  const rows: ComparisonModelRow[] = unified
+    ? unifiedModelRows(unified)
+    : models.rows.map((row: ModelMetricRow) => ({
+        model_id: row.model_id,
+        registered_model_id: row.registered_model_id,
+        algorithm: row.algorithm,
+        validation_balanced_accuracy: row.validation_balanced_accuracy,
+        validation_f1: row.validation_f1,
+        test_accuracy: row.test_accuracy,
+        test_balanced_accuracy: row.test_balanced_accuracy,
+        test_f1: row.test_f1,
+      }));
+
+  const unifiedOutcomes = unified?.summary.reported_outcomes ?? null;
+  const unifiedValidationIdentity = unified
+    ? unified.detail.models.find(
+        (model) =>
+          model.variant_id === unifiedOutcomes?.validation_selected_model.variant_id,
+      ) ?? null
+    : null;
+
+  const validationModel = unifiedOutcomes
+    ? {
+        model_id: unifiedOutcomes.validation_selected_model.variant_id,
+        algorithm: unifiedValidationIdentity?.algorithm ?? "model",
+        validation_balanced_accuracy:
+          unifiedOutcomes.validation_selected_model.balanced_accuracy,
+      }
+    : summary.best_validation_prediction_model;
+
+  const portfolioModel = unifiedOutcomes
+    ? {
+        model_id: unifiedOutcomes.best_simulated_model_portfolio.variant_id,
+        total_return: unifiedOutcomes.best_simulated_model_portfolio.total_return,
+      }
+    : summary.best_test_period_simulated_portfolio;
+
   const validationData: Data[] = [
     metricTrace(
-      models.rows,
+      rows,
       "Balanced accuracy",
       "#285b8f",
       (row) => row.validation_balanced_accuracy,
     ),
     metricTrace(
-      models.rows,
+      rows,
       "F1 score",
       "#2f8877",
       (row) => row.validation_f1,
@@ -64,13 +140,16 @@ export function ModelComparisonView({
   ];
   const testData: Data[] = [
     metricTrace(
-      models.rows,
+      rows,
       "Balanced accuracy",
       "#7c5cbf",
       (row) => row.test_balanced_accuracy,
     ),
-    metricTrace(models.rows, "F1 score", "#c2762b", (row) => row.test_f1),
+    metricTrace(rows, "F1 score", "#c2762b", (row) => row.test_f1),
   ];
+
+  const validationScope = unified?.commonDateContract.validation ?? null;
+  const holdoutScope = unified?.commonDateContract.shared_project_holdout ?? null;
 
   return (
     <section aria-labelledby="model-comparison-title" className="view-section">
@@ -80,10 +159,34 @@ export function ModelComparisonView({
           <h2 id="model-comparison-title">Model comparison</h2>
         </div>
         <p>
-          Validation metrics govern model selection; test metrics report the
+          Validation metrics govern model selection;{" "}
+          {unified ? "shared project holdout" : "test"} metrics report the
           frozen models&apos; held-out performance.
         </p>
       </header>
+
+      {unified && validationScope && holdoutScope ? (
+        <p className="supporting-copy" aria-label="Comparison run and common date windows">
+          <strong>Source run:</strong>{" "}
+          <span className="identifier">{unified.detail.comparison_id}</span> ·{" "}
+          <strong>Validation:</strong>{" "}
+          {formatInteger(validationScope.common_count)} common days (
+          {formatDate(validationScope.target_start)} –{" "}
+          {formatDate(validationScope.target_end)}) ·{" "}
+          <strong>Shared project holdout:</strong>{" "}
+          {formatInteger(holdoutScope.common_count)} common days (
+          {formatDate(holdoutScope.target_start)} –{" "}
+          {formatDate(holdoutScope.target_end)}).
+        </p>
+      ) : (
+        <p className="supporting-copy" aria-label="Run and evaluation window">
+          <strong>Source run:</strong>{" "}
+          <span className="identifier">{summary.run_id}</span> ·{" "}
+          <strong>Test target window:</strong>{" "}
+          {formatDate(summary.evaluation_dates.target_start)} –{" "}
+          {formatDate(summary.evaluation_dates.target_end)}.
+        </p>
+      )}
 
       <div className="selection-summary">
         <article className="summary-card summary-card--accent">
@@ -93,7 +196,7 @@ export function ModelComparisonView({
           <strong>{validationModel.model_id}</strong>
           <span>{humanize(validationModel.algorithm)}</span>
           <small>
-            Validation balanced accuracy {" "}
+            Validation balanced accuracy{" "}
             {formatPercent(validationModel.validation_balanced_accuracy)}
           </small>
         </article>
@@ -110,11 +213,12 @@ export function ModelComparisonView({
       <p className="criteria-note">
         <strong>Different criteria:</strong> {validationModel.model_id} was
         selected using validation prediction quality. {portfolioModel.model_id}
-        {" "}produced the best simulated model-portfolio result during the test
-        period. Test accuracy was not used to select the prediction model.
+        {" "}produced the best simulated model-portfolio result during the{" "}
+        {unified ? "shared project holdout" : "test"} period. Test accuracy was
+        not used to select the prediction model.
       </p>
 
-      {models.rows.length === 0 ? (
+      {rows.length === 0 ? (
         <div className="state-panel state-panel--empty" role="status">
           No model results are available for this run.
         </div>
@@ -131,13 +235,17 @@ export function ModelComparisonView({
                   <th scope="col">Algorithm</th>
                   <th scope="col">Validation balanced accuracy</th>
                   <th scope="col">Validation F1</th>
-                  <th scope="col">Test accuracy</th>
-                  <th scope="col">Test balanced accuracy</th>
-                  <th scope="col">Test F1</th>
+                  <th scope="col">
+                    {unified ? "Holdout accuracy" : "Test accuracy"}
+                  </th>
+                  <th scope="col">
+                    {unified ? "Holdout balanced accuracy" : "Test balanced accuracy"}
+                  </th>
+                  <th scope="col">{unified ? "Holdout F1" : "Test F1"}</th>
                 </tr>
               </thead>
               <tbody>
-                {models.rows.map((row) => (
+                {rows.map((row) => (
                   <tr key={row.registered_model_id}>
                     <th scope="row">
                       <span className="table-primary">{row.model_id}</span>
@@ -177,7 +285,11 @@ export function ModelComparisonView({
               data={testData}
               layout={{
                 barmode: "group",
-                title: { text: "Held-out test prediction metrics" },
+                title: {
+                  text: unified
+                    ? "Shared project holdout prediction metrics"
+                    : "Held-out test prediction metrics",
+                },
                 xaxis: { title: { text: "Model" }, type: "category" },
                 yaxis: {
                   range: [0, 1],

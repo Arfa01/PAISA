@@ -8,6 +8,7 @@ import type {
 } from "../api/types";
 import {
   finiteNumber,
+  formatDate,
   formatInteger,
   formatNumber,
   formatPercent,
@@ -18,6 +19,14 @@ import {
 } from "../utils/format";
 import { Plot } from "./Plot";
 
+export interface PortfolioComparisonSourceMeta {
+  runId: string;
+  windowLabel: string;
+  targetStart: string;
+  targetEnd: string;
+  commonCount?: number;
+}
+
 export interface PortfolioComparisonViewProps {
   portfolios: PortfoliosResponse;
   summary: VerticalSliceSummaryResponse;
@@ -25,6 +34,7 @@ export interface PortfolioComparisonViewProps {
   drawdownRows: DrawdownRow[];
   loading: boolean;
   error: string | null;
+  sourceMeta?: PortfolioComparisonSourceMeta | null;
 }
 interface SeriesIdentity {
   key: string;
@@ -43,6 +53,8 @@ const SERIES_COLORS = [
   "#2f8877",
   "#7c5cbf",
   "#c2762b",
+  "#d1495b",
+  "#00798c",
   "#6a7685",
   "#9a4054",
 ];
@@ -241,6 +253,7 @@ export function PortfolioComparisonView({
   drawdownRows,
   loading,
   error,
+  sourceMeta = null,
 }: PortfolioComparisonViewProps) {
   const bestPortfolio = summary.best_test_period_simulated_portfolio;
   const lowestDrawdown = summary.lowest_drawdown_portfolio;
@@ -279,9 +292,22 @@ export function PortfolioComparisonView({
         </div>
         <p>
           Model strategies are shown alongside independent cash-only and
-          buy-and-hold benchmarks for the common test period.
+          buy-and-hold benchmarks for the common{" "}
+          {sourceMeta ? sourceMeta.windowLabel : "test"} period.
         </p>
       </header>
+
+      <p className="supporting-copy" aria-label="Portfolio comparison run and date window">
+        <strong>Source run:</strong>{" "}
+        <span className="identifier">
+          {sourceMeta ? sourceMeta.runId : summary.run_id}
+        </span>{" "}
+        · <strong>Window:</strong>{" "}
+        {sourceMeta
+          ? `${sourceMeta.commonCount !== undefined ? `${formatInteger(sourceMeta.commonCount)} common days (` : ""}${formatDate(sourceMeta.targetStart)} – ${formatDate(sourceMeta.targetEnd)}${sourceMeta.commonCount !== undefined ? ")" : ""}`
+          : `${formatDate(summary.evaluation_dates.target_start)} – ${formatDate(summary.evaluation_dates.target_end)}`}
+        .
+      </p>
 
       <div className="selection-summary">
         <article className="summary-card summary-card--accent">

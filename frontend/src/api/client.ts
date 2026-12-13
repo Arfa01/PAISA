@@ -22,16 +22,23 @@ import {
   snapshotsSchema,
   sourceSchema,
   tradesSchema,
+  unifiedBenchmarksSchema,
   unifiedCommonDateSchema,
   unifiedComparisonDetailSchema,
   unifiedComparisonListSchema,
   unifiedConfusionMatricesSchema,
+  unifiedDrawdownsSchema,
+  unifiedEquityCurvesSchema,
+  unifiedExperimentDetailSchema,
+  unifiedExperimentsSchema,
   unifiedPortfolioMetricsSchema,
   unifiedPortfolioRankingsSchema,
   unifiedPredictionMetricsSchema,
   unifiedPredictionRankingsSchema,
+  unifiedSnapshotsSchema,
   unifiedSourcesSchema,
   unifiedSummarySchema,
+  unifiedTradesSchema,
   unifiedValidationMetricsSchema,
   verticalSliceDetailSchema,
   verticalSliceListSchema,
@@ -56,6 +63,7 @@ import type {
   SnapshotsResponse,
   SourceResponse,
   TradesResponse,
+  UnifiedBenchmarksResponse,
   UnifiedCommonDateResponse,
   UnifiedComparisonData,
   UnifiedComparisonDetailResponse,
@@ -63,11 +71,17 @@ import type {
   UnifiedComparisonListResponse,
   UnifiedComparisonSummaryResponse,
   UnifiedConfusionMatricesResponse,
+  UnifiedDrawdownsResponse,
+  UnifiedEquityCurvesResponse,
+  UnifiedExperimentDetailResponse,
+  UnifiedExperimentsResponse,
   UnifiedPortfolioMetricsResponse,
   UnifiedPortfolioRankingsResponse,
   UnifiedPredictionMetricsResponse,
   UnifiedPredictionRankingsResponse,
+  UnifiedSnapshotsResponse,
   UnifiedSourcesResponse,
+  UnifiedTradesResponse,
   UnifiedValidationMetricsResponse,
   VerticalSliceDetailResponse,
   VerticalSliceListItem,
@@ -193,7 +207,7 @@ export class PaisaApiClient {
 
   constructor(
     baseUrl = configuredApiBaseUrl(),
-    private readonly timeoutMs = 12_000,
+    private readonly timeoutMs = 30_000,
   ) {
     this.baseUrl = normalizeBaseUrl(baseUrl);
   }
@@ -792,6 +806,140 @@ export class PaisaApiClient {
       runId,
     );
     return rows;
+  }
+
+  private getUnifiedEquityPage(
+    comparisonId: string,
+    limit: number,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<UnifiedEquityCurvesResponse> {
+    return this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/equity-curves?limit=${limit}&offset=${offset}`,
+      unifiedEquityCurvesSchema,
+      comparisonId,
+      signal,
+    );
+  }
+
+  private getUnifiedDrawdownPage(
+    comparisonId: string,
+    limit: number,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<UnifiedDrawdownsResponse> {
+    return this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/drawdowns?limit=${limit}&offset=${offset}`,
+      unifiedDrawdownsSchema,
+      comparisonId,
+      signal,
+    );
+  }
+
+  async getAllUnifiedEquityCurves(
+    comparisonId: string,
+    signal?: AbortSignal,
+  ): Promise<EquityCurveRow[]> {
+    const { rows } = await this.collectPages(
+      (limit, offset) => this.getUnifiedEquityPage(comparisonId, limit, offset, signal),
+      (row) => `${row.series_id}\u0000${row.date}`,
+    );
+    return rows;
+  }
+
+  async getAllUnifiedDrawdowns(
+    comparisonId: string,
+    signal?: AbortSignal,
+  ): Promise<DrawdownRow[]> {
+    const { rows } = await this.collectPages(
+      (limit, offset) => this.getUnifiedDrawdownPage(comparisonId, limit, offset, signal),
+      (row) => `${row.series_id}\u0000${row.date}`,
+    );
+    return rows;
+  }
+
+  getUnifiedExperiments(
+    comparisonId: string,
+    signal?: AbortSignal,
+  ): Promise<UnifiedExperimentsResponse> {
+    return this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/experiments`,
+      unifiedExperimentsSchema,
+      comparisonId,
+      signal,
+    );
+  }
+
+  async getUnifiedExperiment(
+    comparisonId: string,
+    experimentId: string,
+    signal?: AbortSignal,
+  ): Promise<UnifiedExperimentDetailResponse> {
+    const response = await this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/experiments/${encodeURIComponent(experimentId)}`,
+      unifiedExperimentDetailSchema,
+      comparisonId,
+      signal,
+    );
+    assertExperimentIdentity(response.configuration.experiment_id, experimentId);
+    assertExperimentIdentity(response.result.experiment_id, experimentId);
+    return response;
+  }
+
+  async getUnifiedTrades(
+    comparisonId: string,
+    experimentId: string,
+    limit: number,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<UnifiedTradesResponse> {
+    const response = await this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/experiments/${encodeURIComponent(experimentId)}/trades?limit=${limit}&offset=${offset}`,
+      unifiedTradesSchema,
+      comparisonId,
+      signal,
+    );
+    assertExperimentIdentity(response.experiment_id, experimentId);
+    assertRequestedPage(response, limit, offset);
+    return response;
+  }
+
+  async getUnifiedSnapshots(
+    comparisonId: string,
+    experimentId: string,
+    limit: number,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<UnifiedSnapshotsResponse> {
+    const response = await this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/experiments/${encodeURIComponent(experimentId)}/snapshots?limit=${limit}&offset=${offset}`,
+      unifiedSnapshotsSchema,
+      comparisonId,
+      signal,
+    );
+    assertExperimentIdentity(response.experiment_id, experimentId);
+    assertRequestedPage(response, limit, offset);
+    return response;
+  }
+
+  async getUnifiedBenchmarks(
+    comparisonId: string,
+    experimentId: string,
+    limit: number,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<UnifiedBenchmarksResponse> {
+    const response = await this.requestForComparison(
+      `/api/v1/unified-comparisons/${encodeURIComponent(comparisonId)}/experiments/${encodeURIComponent(experimentId)}/benchmarks?limit=${limit}&offset=${offset}`,
+      unifiedBenchmarksSchema,
+      comparisonId,
+      signal,
+    );
+    assertExperimentIdentity(response.experiment_id, experimentId);
+    assertRequestedPage(response.cash_only, limit, offset);
+    assertRequestedPage(response.buy_and_hold, limit, offset);
+    assertRequestedPage(response.buy_and_hold_trades, limit, offset);
+    return response;
   }
 
   private getHistoricalPricePage(

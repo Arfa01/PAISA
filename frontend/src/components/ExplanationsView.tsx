@@ -20,6 +20,13 @@ const points = (value: number) =>
   `${value >= 0 ? "+" : "−"}${formatNumber(Math.abs(value * 100), 2)} pts`;
 const percent = (value: number) => `${formatNumber(value * 100, 1)}%`;
 
+function formatAlgorithmLabel(algorithm: string): string {
+  if (algorithm === "xgboost") return "XGBoost";
+  if (algorithm === "lstm") return "LSTM";
+  if (algorithm === "random_forest") return "Random forest";
+  return algorithm;
+}
+
 export function ExplanationsView({ client }: { client: PaisaApiClient }) {
   const [detail, setDetail] = useState<AsyncState<ExplanationDetail>>({
     ...idle(),
@@ -43,6 +50,11 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
       .then((data) => {
         if (controller.signal.aborted) return;
         setDetail({ data, loading: false, error: null });
+        setModelId((current) =>
+          data.models.some((item) => item.model_id === current)
+            ? current
+            : (data.models[0]?.model_id ?? "M-001"),
+        );
         setTargetDate(data.target_dates[data.target_dates.length - 1] ?? "");
       })
       .catch((error: unknown) => {
@@ -102,16 +114,32 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
   const data = detail.data;
   const model = data.models.find((item) => item.model_id === modelId) ?? data.models[0];
   if (!model) return null;
+  const firstModelId = data.models[0]?.model_id ?? "";
+  const lastModelId = data.models[data.models.length - 1]?.model_id ?? "";
+  const hasLstm = data.models.some((item) => item.algorithm === "lstm");
+  const modelMethodLabel =
+    model.explainer_method ??
+    (model.algorithm === "lstm" ? "Expected Gradients (LSTM)" : "Tree SHAP");
 
   return (
     <section className="view explanations-view" aria-labelledby="explanations-title">
       <header className="view-header view-header--with-control">
         <div>
-          <p className="eyebrow">Tree SHAP · M-001 to M-004</p>
-          <h1 id="explanations-title">Why the tree models predicted what they did</h1>
+          <p className="eyebrow">
+            {hasLstm ? "Tree SHAP & LSTM Expected Gradients" : "Tree SHAP"} ·{" "}
+            {firstModelId === lastModelId
+              ? firstModelId
+              : `${firstModelId} to ${lastModelId}`}
+          </p>
+          <h1 id="explanations-title">
+            {hasLstm
+              ? `Why all ${data.models.length} models predicted what they did`
+              : "Why the tree models predicted what they did"}
+          </h1>
           <p className="view-description">
-            For each prediction, SHAP splits the model&apos;s probability of an up day
-            into a share for every input. Positive values pushed that probability
+            For each prediction, attributions split the model&apos;s probability of an up day
+            into a share for every input (Tree SHAP for tree models; Expected Gradients summed
+            across the 20-session window for LSTMs). Positive values pushed that probability
             higher, negative values pushed it lower.
           </p>
         </div>
@@ -124,7 +152,7 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
           >
             {data.models.map((item) => (
               <option key={item.model_id} value={item.model_id}>
-                {item.model_id} · {item.algorithm === "xgboost" ? "XGBoost" : "Random forest"}
+                {item.model_id} · {formatAlgorithmLabel(item.algorithm)}
               </option>
             ))}
           </select>
@@ -145,9 +173,22 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
         </div>
         <dl className="metadata-grid">
           <div><dt>Explanation run</dt><dd className="identifier">{data.run_id}</dd></div>
+          {data.companion_lstm_run_id ? (
+            <div>
+              <dt>LSTM explanation run</dt>
+              <dd className="identifier">{data.companion_lstm_run_id}</dd>
+            </div>
+          ) : null}
+          <div><dt>Selected model method</dt><dd>{modelMethodLabel}</dd></div>
           <div><dt>Verification</dt><dd>{data.integrity_status} · re-checked on load</dd></div>
           <div><dt>Comparison run</dt><dd className="identifier">{data.sources.unified_comparison}</dd></div>
           <div><dt>Training run</dt><dd className="identifier">{data.sources.model_training}</dd></div>
+          {data.sources.lstm_experiment ? (
+            <div>
+              <dt>LSTM run</dt>
+              <dd className="identifier">{data.sources.lstm_experiment}</dd>
+            </div>
+          ) : null}
           <div>
             <dt>Days explained</dt>
             <dd>
@@ -162,7 +203,9 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
       <section className="panel" aria-labelledby="global-importance-title">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">Across all {formatInteger(data.row_count)} days</p>
+            <p className="eyebrow">
+              Across all {formatInteger(data.row_count)} days · {modelMethodLabel}
+            </p>
             <h2 id="global-importance-title">What {model.model_id} relies on most</h2>
           </div>
           <p>
@@ -177,7 +220,7 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
       <section className="panel" aria-labelledby="local-explanation-title">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">One prediction</p>
+            <p className="eyebrow">One prediction · {modelMethodLabel}</p>
             <h2 id="local-explanation-title">How {model.model_id} reached one day&apos;s answer</h2>
           </div>
           <label className="field-control" htmlFor="explanation-date-select">
@@ -206,7 +249,9 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
         <div className="section-heading">
           <div>
             <p className="eyebrow">Agreement</p>
-            <h2 id="cross-model-title">Do the four models rely on the same inputs?</h2>
+            <h2 id="cross-model-title">
+              Do all {data.models.length} models rely on the same inputs?
+            </h2>
           </div>
           <p>Rank 1 is the input with the largest average attribution for that model.</p>
         </div>

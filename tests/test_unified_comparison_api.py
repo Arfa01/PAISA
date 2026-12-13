@@ -2647,4 +2647,327 @@ def test_existing_api_routes_remain_available(
         "/api/v1/leaderboard",
         "/api/v1/unified-comparisons",
         "/api/v1/unified-comparisons/{comparison_id}/summary",
+        "/api/v1/unified-comparisons/{comparison_id}/equity-curves",
+        "/api/v1/unified-comparisons/{comparison_id}/drawdowns",
+        "/api/v1/unified-comparisons/{comparison_id}/experiments",
+        "/api/v1/unified-comparisons/{comparison_id}/experiments/{experiment_id}",
+        "/api/v1/unified-comparisons/{comparison_id}/experiments/{experiment_id}/trades",
+        "/api/v1/unified-comparisons/{comparison_id}/experiments/{experiment_id}/snapshots",
+        "/api/v1/unified-comparisons/{comparison_id}/experiments/{experiment_id}/benchmarks",
     } <= paths
+
+
+def _populate_real_portfolio_evidence(run_directory: Path) -> None:
+    """Replace placeholder portfolio evidence files with valid, aligned ledgers."""
+
+    snapshot_header = (
+        "schema_version,portfolio_id,date,cash,shares,market_price,"
+        "position_value,total_equity,realized_profit_loss,unrealized_profit_loss\n"
+    )
+    trade_header = (
+        "schema_version,trade_id,portfolio_id,signal_date,execution_date,"
+        "action,quantity,reference_price,execution_price,fee,cash_after_trade,shares_after_trade\n"
+    )
+    for index, model_id in enumerate(MODEL_IDS, start=1):
+        exp_id = f"EXP-{model_id}"
+        port_id = f"PORT-{model_id}"
+        cash_port_id = f"{port_id}-cash-only"
+        bh_port_id = f"{port_id}-buy-and-hold"
+        base = run_directory / "evidence" / "portfolios" / model_id
+        _write_json(
+            base / "config.json",
+            {
+                "schema_version": "1.0",
+                "experiment_id": exp_id,
+                "model_id": _registered_model_id(model_id),
+                "portfolio_id": port_id,
+                "benchmark_portfolio_ids": {
+                    "cash_only": cash_port_id,
+                    "buy_and_hold": bh_port_id,
+                },
+                "symbol": "OGDC",
+                "initial_cash": "100000.00",
+                "thresholds": {
+                    "buy_probability_up_gte": 0.6,
+                    "sell_probability_up_lte": 0.4,
+                },
+                "maximum_allocation": 0.5,
+                "transaction_cost": {"type": "proportional_bps", "value": 10.0},
+                "evaluation_dates": {
+                    "feature_start": "2026-01-02",
+                    "feature_end": "2026-01-05",
+                    "target_start": "2026-01-05",
+                    "target_end": "2026-01-06",
+                },
+                "execution_policy": {
+                    "signal_timing": "after_close",
+                    "execution_session": "next_trading_session",
+                    "reference_price_field": "open",
+                    "slippage_bps": 0.0,
+                    "missing_execution_price": "fail",
+                    "allocation_mode": "state_transition_to_maximum",
+                    "whole_share_rounding": "floor",
+                    "valuation_price_field": "close",
+                    "missing_valuation_price": "fail",
+                    "ending_position": "mark_to_market",
+                },
+                "metric_assumptions": {
+                    "annualization_factor": 252,
+                    "risk_free_rate_annual": 0.0,
+                },
+                "created_at": "2026-01-06T12:00:00Z",
+            },
+        )
+        day2_equity = 100000 - index * 500
+        (base / "portfolio_snapshots.csv").write_text(
+            snapshot_header
+            + f"1.0,{port_id},2026-01-02,100000.00,0,100.00,0.00,100000.00,0.00,0.00\n"
+            + f"1.0,{port_id},2026-01-05,{day2_equity:.2f},0,95.00,0.00,{day2_equity:.2f},0.00,0.00\n",
+            encoding="utf-8",
+        )
+        trade_lines = trade_header
+        if model_id in {"M-004", "M-005"}:
+            trade_lines += (
+                f"1.0,TRD-{model_id}-1,{port_id},2026-01-02,2026-01-05,"
+                f"BUY,100,100.00,100.00,10.00,89990.00,100\n"
+            )
+        (base / "trades.csv").write_text(trade_lines, encoding="utf-8")
+        (base / "benchmarks" / "cash_only_snapshots.csv").write_text(
+            snapshot_header
+            + f"1.0,{cash_port_id},2026-01-02,100000.00,0,100.00,0.00,100000.00,0.00,0.00\n"
+            + f"1.0,{cash_port_id},2026-01-05,100000.00,0,95.00,0.00,100000.00,0.00,0.00\n",
+            encoding="utf-8",
+        )
+        (base / "benchmarks" / "buy_and_hold_snapshots.csv").write_text(
+            snapshot_header
+            + f"1.0,{bh_port_id},2026-01-02,100000.00,0,100.00,0.00,100000.00,0.00,0.00\n"
+            + f"1.0,{bh_port_id},2026-01-05,50000.00,500,95.00,47500.00,97500.00,0.00,-2500.00\n",
+            encoding="utf-8",
+        )
+        (base / "benchmarks" / "buy_and_hold_trades.csv").write_text(
+            trade_header
+            + f"1.0,TRD-BH-{model_id}, {bh_port_id},2026-01-02,2026-01-05,BUY,500,100.00,100.00,50.00,49950.00,500\n".replace(
+                ", ", ","
+            ),
+            encoding="utf-8",
+        )
+
+    # Recompute evidence checksums in source manifests and source_roots so the pack validates cleanly.
+    sources_path = run_directory / "source_roots.json"
+    sources = json.loads(sources_path.read_text(encoding="utf-8"))
+    for entry in sources["evidence_files"]:
+        entry["sha256"] = _sha256(run_directory / entry["pack_path"])
+    # Update embedded source manifests' file hashes so cross-manifest checks pass.
+    vsl_cert_path = (
+        run_directory
+        / "evidence/source_manifests/baseline_vertical_manifest_certificate.json"
+    )
+    vsl_cert = json.loads(vsl_cert_path.read_text(encoding="utf-8"))
+    for item in vsl_cert["artifact_inventory"]["files"]:
+        for entry in sources["evidence_files"]:
+            if (
+                entry["source_role"] == "baseline_vertical_slice"
+                and entry["source_path"] == item["path"]
+            ):
+                item["sha256"] = entry["sha256"]
+    _write_json(vsl_cert_path, vsl_cert)
+
+    lstm_art_path = (
+        run_directory / "evidence/source_manifests/lstm_artifact_manifest.json"
+    )
+    lstm_art = json.loads(lstm_art_path.read_text(encoding="utf-8"))
+    for item in lstm_art["files"]:
+        for entry in sources["evidence_files"]:
+            if entry["source_role"] == "lstm" and entry["source_path"] == item["path"]:
+                item["sha256"] = entry["sha256"]
+    _write_json(lstm_art_path, lstm_art)
+    lstm_art_sha = _sha256(lstm_art_path)
+
+    lstm_run_path = run_directory / "evidence/source_manifests/lstm_run_manifest.json"
+    lstm_run = json.loads(lstm_run_path.read_text(encoding="utf-8"))
+    for item in lstm_run["artifact_inventory"]["files"]:
+        if item["path"] == "artifact_manifest.json":
+            item["sha256"] = lstm_art_sha
+            continue
+        for entry in sources["evidence_files"]:
+            if entry["source_role"] == "lstm" and entry["source_path"] == item["path"]:
+                item["sha256"] = entry["sha256"]
+    _write_json(lstm_run_path, lstm_run)
+
+    for entry in sources["evidence_files"]:
+        if entry["pack_path"] in {
+            "evidence/source_manifests/lstm_artifact_manifest.json",
+            "evidence/source_manifests/lstm_run_manifest.json",
+        }:
+            entry["sha256"] = _sha256(run_directory / entry["pack_path"])
+    for source in sources["sources"]:
+        if source["role"] == "baseline_vertical_slice":
+            source["integrity_root_pack_sha256"] = _sha256(vsl_cert_path)
+        elif source["role"] == "lstm":
+            digest = _sha256(lstm_run_path)
+            source["integrity_root_sha256"] = digest
+            source["integrity_root_pack_sha256"] = digest
+    _write_json(sources_path, sources)
+    _reseal_pack(run_directory)
+
+
+@pytest.mark.skipif(
+    not artifact_repository_module._SUPPORTS_SECURE_DIR_FD,
+    reason="Unified comparison reads fail closed without secure dir-fd traversal",
+)
+def test_unified_portfolio_curves_and_experiments_include_all_six_models(
+    tmp_path: Path,
+) -> None:
+    comparison_root = tmp_path / "comparisons"
+    comparison_root.mkdir()
+    run_directory = _make_comparison_pack(comparison_root)
+    _populate_real_portfolio_evidence(run_directory)
+
+    settings = RepositorySettings(
+        repository_root=tmp_path,
+        vertical_slice_root=tmp_path / "vertical_slice",
+        model_training_root=tmp_path / "model_training",
+        default_vertical_slice_run_id=None,
+        unified_comparison_root=comparison_root,
+        default_unified_comparison_run_id=COMPARISON_ID,
+    )
+    with _api_client(settings) as client:
+        curves = client.get(
+            f"/api/v1/unified-comparisons/{COMPARISON_ID}/equity-curves?limit=100&offset=0"
+        )
+        drawdowns = client.get(
+            f"/api/v1/unified-comparisons/{COMPARISON_ID}/drawdowns?limit=100&offset=0"
+        )
+        experiments = client.get(
+            f"/api/v1/unified-comparisons/{COMPARISON_ID}/experiments"
+        )
+        m5_detail = client.get(
+            f"/api/v1/unified-comparisons/{COMPARISON_ID}/experiments/EXP-M-005"
+        )
+        m5_trades = client.get(
+            f"/api/v1/unified-comparisons/{COMPARISON_ID}/experiments/EXP-M-005/trades"
+        )
+        m5_snaps = client.get(
+            f"/api/v1/unified-comparisons/{COMPARISON_ID}/experiments/EXP-M-005/snapshots"
+        )
+        m5_bench = client.get(
+            f"/api/v1/unified-comparisons/{COMPARISON_ID}/experiments/EXP-M-005/benchmarks"
+        )
+        missing_exp = client.get(
+            f"/api/v1/unified-comparisons/{COMPARISON_ID}/experiments/EXP-UNKNOWN"
+        )
+        bad_exp = client.get(
+            f"/api/v1/unified-comparisons/{COMPARISON_ID}/experiments/..bad"
+        )
+
+    assert curves.status_code == 200
+    curve_payload = curves.json()
+    assert curve_payload["total"] == 16  # 6 models + 2 benchmarks, 2 dates each
+    series_ids = {row["series_id"] for row in curve_payload["rows"]}
+    assert series_ids == {*MODEL_IDS, "CASH-ONLY", "BUY-AND-HOLD"}
+    bh_day2 = next(
+        row
+        for row in curve_payload["rows"]
+        if row["series_id"] == "BUY-AND-HOLD" and row["date"] == "2026-01-05"
+    )
+    assert bh_day2["portfolio_id"] == "buy-and-hold"
+    assert bh_day2["drawdown"] == pytest.approx(0.025)
+
+    assert drawdowns.status_code == 200
+    assert drawdowns.json()["total"] == 16
+
+    assert experiments.status_code == 200
+    exp_rows = experiments.json()["rows"]
+    assert [row["variant_id"] for row in exp_rows] == list(MODEL_IDS)
+    assert exp_rows[4]["algorithm"] == "lstm"
+    assert exp_rows[5]["algorithm"] == "lstm"
+
+    assert m5_detail.status_code == 200
+    assert m5_detail.json()["variant_id"] == "M-005"
+    assert m5_detail.json()["algorithm"] == "lstm"
+    assert m5_detail.json()["configuration"]["experiment_id"] == "EXP-M-005"
+
+    assert m5_trades.status_code == 200
+    assert m5_trades.json()["total"] == 1
+    assert m5_trades.json()["rows"][0]["trade_id"] == "TRD-M-005-1"
+
+    assert m5_snaps.status_code == 200
+    assert m5_snaps.json()["total"] == 2
+
+    assert m5_bench.status_code == 200
+    assert m5_bench.json()["cash_only"]["total"] == 2
+    assert m5_bench.json()["buy_and_hold"]["total"] == 2
+    assert m5_bench.json()["buy_and_hold_trades"]["total"] == 1
+
+    assert missing_exp.status_code == 404
+    assert bad_exp.status_code == 400
+
+
+@pytest.mark.skipif(
+    not artifact_repository_module._SUPPORTS_SECURE_DIR_FD,
+    reason="Unified comparison reads fail closed without secure dir-fd traversal",
+)
+def test_unified_equity_curves_rejects_mismatched_dates_across_models(
+    tmp_path: Path,
+) -> None:
+    comparison_root = tmp_path / "comparisons"
+    comparison_root.mkdir()
+    run_directory = _make_comparison_pack(comparison_root)
+    _populate_real_portfolio_evidence(run_directory)
+
+    # Alter M-005's snapshot date so it no longer matches M-001..M-004, then re-seal.
+    m5_snap = run_directory / "evidence/portfolios/M-005/portfolio_snapshots.csv"
+    m5_snap.write_text(
+        m5_snap.read_text(encoding="utf-8").replace("2026-01-05", "2026-01-06"),
+        encoding="utf-8",
+    )
+    sources_path = run_directory / "source_roots.json"
+    sources = json.loads(sources_path.read_text(encoding="utf-8"))
+    new_digest = _sha256(m5_snap)
+    for entry in sources["evidence_files"]:
+        if entry["pack_path"] == "evidence/portfolios/M-005/portfolio_snapshots.csv":
+            entry["sha256"] = new_digest
+    lstm_art_path = (
+        run_directory / "evidence/source_manifests/lstm_artifact_manifest.json"
+    )
+    lstm_art = json.loads(lstm_art_path.read_text(encoding="utf-8"))
+    for item in lstm_art["files"]:
+        if item["path"].endswith("m-005/portfolio_snapshots.csv"):
+            item["sha256"] = new_digest
+    _write_json(lstm_art_path, lstm_art)
+    lstm_art_sha = _sha256(lstm_art_path)
+    lstm_run_path = run_directory / "evidence/source_manifests/lstm_run_manifest.json"
+    lstm_run = json.loads(lstm_run_path.read_text(encoding="utf-8"))
+    for item in lstm_run["artifact_inventory"]["files"]:
+        if item["path"] == "artifact_manifest.json":
+            item["sha256"] = lstm_art_sha
+        elif item["path"].endswith("m-005/portfolio_snapshots.csv"):
+            item["sha256"] = new_digest
+    _write_json(lstm_run_path, lstm_run)
+    for entry in sources["evidence_files"]:
+        if entry["pack_path"] == "evidence/source_manifests/lstm_artifact_manifest.json":
+            entry["sha256"] = lstm_art_sha
+        elif entry["pack_path"] == "evidence/source_manifests/lstm_run_manifest.json":
+            entry["sha256"] = _sha256(lstm_run_path)
+    for source in sources["sources"]:
+        if source["role"] == "lstm":
+            digest = _sha256(lstm_run_path)
+            source["integrity_root_sha256"] = digest
+            source["integrity_root_pack_sha256"] = digest
+    _write_json(sources_path, sources)
+    _reseal_pack(run_directory)
+
+    settings = RepositorySettings(
+        repository_root=tmp_path,
+        vertical_slice_root=tmp_path / "vertical_slice",
+        model_training_root=tmp_path / "model_training",
+        default_vertical_slice_run_id=None,
+        unified_comparison_root=comparison_root,
+        default_unified_comparison_run_id=COMPARISON_ID,
+    )
+    with _api_client(settings) as client:
+        curves = client.get(
+            f"/api/v1/unified-comparisons/{COMPARISON_ID}/equity-curves"
+        )
+
+    assert curves.status_code == 409

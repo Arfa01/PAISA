@@ -11,6 +11,11 @@ import type {
   ExperimentsResponse,
   SnapshotsResponse,
   TradesResponse,
+  UnifiedBenchmarksResponse,
+  UnifiedExperimentDetailResponse,
+  UnifiedExperimentsResponse,
+  UnifiedSnapshotsResponse,
+  UnifiedTradesResponse,
 } from "../api/types";
 import {
   formatDate,
@@ -21,10 +26,31 @@ import {
   humanize,
 } from "../utils/format";
 
+type AnyExperimentDetail = ExperimentDetailResponse | UnifiedExperimentDetailResponse;
+type AnyBenchmarks = BenchmarksResponse | UnifiedBenchmarksResponse;
+type AnyTrades = TradesResponse | UnifiedTradesResponse;
+type AnySnapshots = SnapshotsResponse | UnifiedSnapshotsResponse;
+
 interface ExperimentViewProps {
   client: PaisaApiClient;
   runId: string;
-  experiments: ExperimentsResponse;
+  experiments: ExperimentsResponse | UnifiedExperimentsResponse;
+  comparisonId?: string | null;
+  dateWindow?: {
+    targetStart: string;
+    targetEnd: string;
+    commonCount?: number;
+  } | null;
+}
+
+function matchesSourceScope(
+  response: { run_id?: string; comparison_id?: string } | null,
+  runId: string,
+  comparisonId: string | null,
+): boolean {
+  if (!response) return false;
+  if (comparisonId) return response.comparison_id === comparisonId;
+  return response.run_id === runId;
 }
 
 interface FieldProps {
@@ -109,21 +135,23 @@ export function ExperimentView({
   client,
   runId,
   experiments,
+  comparisonId = null,
+  dateWindow = null,
 }: ExperimentViewProps) {
   const [selectedExperimentId, setSelectedExperimentId] = useState(
     () => experiments.rows[0]?.experiment_id ?? "",
   );
-  const [detail, setDetail] = useState<ExperimentDetailResponse | null>(null);
+  const [detail, setDetail] = useState<AnyExperimentDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
-  const [benchmarks, setBenchmarks] = useState<BenchmarksResponse | null>(null);
+  const [benchmarks, setBenchmarks] = useState<AnyBenchmarks | null>(null);
   const [benchmarksLoading, setBenchmarksLoading] = useState(false);
   const [benchmarksError, setBenchmarksError] = useState<string | null>(null);
-  const [trades, setTrades] = useState<TradesResponse | null>(null);
+  const [trades, setTrades] = useState<AnyTrades | null>(null);
   const [tradesLoading, setTradesLoading] = useState(false);
   const [tradesError, setTradesError] = useState<string | null>(null);
   const [tradeOffset, setTradeOffset] = useState(0);
-  const [snapshots, setSnapshots] = useState<SnapshotsResponse | null>(null);
+  const [snapshots, setSnapshots] = useState<AnySnapshots | null>(null);
   const [snapshotsLoading, setSnapshotsLoading] = useState(false);
   const [snapshotsError, setSnapshotsError] = useState<string | null>(null);
   const [snapshotOffset, setSnapshotOffset] = useState(0);
@@ -153,8 +181,11 @@ export function ExperimentView({
     setDetailLoading(true);
     setDetailError(null);
 
-    void client
-      .getExperiment(runId, selectedExperimentId, controller.signal)
+    const request = comparisonId
+      ? client.getUnifiedExperiment(comparisonId, selectedExperimentId, controller.signal)
+      : client.getExperiment(runId, selectedExperimentId, controller.signal);
+
+    void request
       .then((response) => {
         if (current) setDetail(response);
       })
@@ -172,7 +203,7 @@ export function ExperimentView({
       current = false;
       controller.abort();
     };
-  }, [client, runId, selectedExperimentId]);
+  }, [client, comparisonId, runId, selectedExperimentId]);
 
   useEffect(() => {
     if (!selectedExperimentId) {
@@ -187,14 +218,23 @@ export function ExperimentView({
     setBenchmarksLoading(true);
     setBenchmarksError(null);
 
-    void client
-      .getBenchmarks(
-        runId,
-        selectedExperimentId,
-        PAGE_SIZE,
-        0,
-        controller.signal,
-      )
+    const request = comparisonId
+      ? client.getUnifiedBenchmarks(
+          comparisonId,
+          selectedExperimentId,
+          PAGE_SIZE,
+          0,
+          controller.signal,
+        )
+      : client.getBenchmarks(
+          runId,
+          selectedExperimentId,
+          PAGE_SIZE,
+          0,
+          controller.signal,
+        );
+
+    void request
       .then((response) => {
         ensureRequestedPage(response.cash_only, 0);
         ensureRequestedPage(response.buy_and_hold, 0);
@@ -215,7 +255,7 @@ export function ExperimentView({
       current = false;
       controller.abort();
     };
-  }, [client, runId, selectedExperimentId]);
+  }, [client, comparisonId, runId, selectedExperimentId]);
 
   useEffect(() => {
     if (!selectedExperimentId) {
@@ -231,14 +271,23 @@ export function ExperimentView({
     setTradesLoading(true);
     setTradesError(null);
 
-    void client
-      .getTrades(
-        runId,
-        selectedExperimentId,
-        PAGE_SIZE,
-        requestedOffset,
-        controller.signal,
-      )
+    const request = comparisonId
+      ? client.getUnifiedTrades(
+          comparisonId,
+          selectedExperimentId,
+          PAGE_SIZE,
+          requestedOffset,
+          controller.signal,
+        )
+      : client.getTrades(
+          runId,
+          selectedExperimentId,
+          PAGE_SIZE,
+          requestedOffset,
+          controller.signal,
+        );
+
+    void request
       .then((response) => {
         ensureRequestedPage(response, requestedOffset);
         if (current) setTrades(response);
@@ -257,7 +306,7 @@ export function ExperimentView({
       current = false;
       controller.abort();
     };
-  }, [client, runId, selectedExperimentId, tradeOffset]);
+  }, [client, comparisonId, runId, selectedExperimentId, tradeOffset]);
 
   useEffect(() => {
     if (!selectedExperimentId) {
@@ -273,14 +322,23 @@ export function ExperimentView({
     setSnapshotsLoading(true);
     setSnapshotsError(null);
 
-    void client
-      .getSnapshots(
-        runId,
-        selectedExperimentId,
-        PAGE_SIZE,
-        requestedOffset,
-        controller.signal,
-      )
+    const request = comparisonId
+      ? client.getUnifiedSnapshots(
+          comparisonId,
+          selectedExperimentId,
+          PAGE_SIZE,
+          requestedOffset,
+          controller.signal,
+        )
+      : client.getSnapshots(
+          runId,
+          selectedExperimentId,
+          PAGE_SIZE,
+          requestedOffset,
+          controller.signal,
+        );
+
+    void request
       .then((response) => {
         ensureRequestedPage(response, requestedOffset);
         if (current) setSnapshots(response);
@@ -299,7 +357,7 @@ export function ExperimentView({
       current = false;
       controller.abort();
     };
-  }, [client, runId, selectedExperimentId, snapshotOffset]);
+  }, [client, comparisonId, runId, selectedExperimentId, snapshotOffset]);
 
   const selectedListRow = useMemo(
     () =>
@@ -309,27 +367,27 @@ export function ExperimentView({
     [experiments.rows, selectedExperimentId],
   );
   const visibleDetail =
-    detail?.run_id === runId &&
-    detail.configuration.experiment_id === selectedExperimentId
+    matchesSourceScope(detail, runId, comparisonId) &&
+    detail?.configuration.experiment_id === selectedExperimentId
       ? detail
       : null;
   const visibleBenchmarks =
-    benchmarks?.run_id === runId &&
-    benchmarks.experiment_id === selectedExperimentId &&
+    matchesSourceScope(benchmarks, runId, comparisonId) &&
+    benchmarks?.experiment_id === selectedExperimentId &&
     benchmarks.cash_only.offset === 0 &&
     benchmarks.buy_and_hold.offset === 0 &&
     benchmarks.buy_and_hold_trades.offset === 0
       ? benchmarks
       : null;
   const visibleTrades =
-    trades?.run_id === runId &&
-    trades.experiment_id === selectedExperimentId &&
+    matchesSourceScope(trades, runId, comparisonId) &&
+    trades?.experiment_id === selectedExperimentId &&
     trades.offset === tradeOffset
       ? trades
       : null;
   const visibleSnapshots =
-    snapshots?.run_id === runId &&
-    snapshots.experiment_id === selectedExperimentId &&
+    matchesSourceScope(snapshots, runId, comparisonId) &&
+    snapshots?.experiment_id === selectedExperimentId &&
     snapshots.offset === snapshotOffset
       ? snapshots
       : null;
@@ -359,6 +417,29 @@ export function ExperimentView({
           <p className="view-description">
             Inspect the persisted configuration, execution assumptions, trades,
             snapshots, and benchmark results for one model portfolio.
+          </p>
+          <p className="supporting-copy" aria-label="Experiment source run and date window">
+            <strong>Source run:</strong>{" "}
+            <span className="identifier">{comparisonId ?? runId}</span>
+            {dateWindow ? (
+              <>
+                {" "}
+                · <strong>Shared holdout window:</strong>{" "}
+                {dateWindow.commonCount !== undefined
+                  ? `${formatInteger(dateWindow.commonCount)} common days (`
+                  : ""}
+                {formatDate(dateWindow.targetStart)} –{" "}
+                {formatDate(dateWindow.targetEnd)}
+                {dateWindow.commonCount !== undefined ? ")" : ""}
+              </>
+            ) : selectedListRow ? (
+              <>
+                {" "}
+                · <strong>Target window:</strong>{" "}
+                {formatDate(selectedListRow.evaluation_dates.target_start)} –{" "}
+                {formatDate(selectedListRow.evaluation_dates.target_end)}
+              </>
+            ) : null}
           </p>
         </div>
         <label className="field-control" htmlFor="experiment-selector">

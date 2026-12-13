@@ -782,6 +782,51 @@ export interface UnifiedComparisonData {
   confusionMatrices: UnifiedConfusionMatricesResponse;
 }
 
+export interface UnifiedPageResponse<T> extends UnifiedComparisonContext {
+  total: number;
+  limit: number;
+  offset: number;
+  rows: T[];
+}
+
+export type UnifiedEquityCurvesResponse = UnifiedPageResponse<EquityCurveRow>;
+export type UnifiedDrawdownsResponse = UnifiedPageResponse<DrawdownRow>;
+
+export interface UnifiedExperimentsResponse extends UnifiedComparisonContext {
+  total: number;
+  rows: ExperimentListRow[];
+}
+
+export interface UnifiedExperimentDetailResponse extends UnifiedComparisonContext {
+  variant_id: string;
+  algorithm: string;
+  configuration: ExperimentConfiguration;
+  result: ExperimentResult;
+  actual_class_usage: string;
+}
+
+export interface UnifiedTradesResponse extends UnifiedPageResponse<TradeRow> {
+  experiment_id: string;
+  actual_class_usage: string;
+}
+
+export interface UnifiedSnapshotsResponse extends UnifiedPageResponse<SnapshotRow> {
+  experiment_id: string;
+}
+
+export interface UnifiedBenchmarksResponse extends UnifiedComparisonContext {
+  experiment_id: string;
+  cash_only: BenchmarkSnapshotSeries;
+  buy_and_hold: BenchmarkSnapshotSeries;
+  buy_and_hold_trades: {
+    portfolio_id: string;
+    total: number;
+    limit: number;
+    offset: number;
+    rows: TradeRow[];
+  };
+}
+
 export interface PredictionFactor {
   feature: string;
   importance: number;

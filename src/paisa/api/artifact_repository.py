@@ -1903,7 +1903,7 @@ class ArtifactRepository:
             try:
                 run = self._validate_run(candidate.name)
                 context = self._context(run)
-                experiments = self.list_experiments(run.run_id)
+                experiments = self._list_experiments_for_run(run)
             except (ArtifactRepositoryError, TypeError, ValueError):
                 continue
             rows.append(
@@ -1937,7 +1937,7 @@ class ArtifactRepository:
             run.manifest.get("shared_experiment_assumptions"),
             field="shared_experiment_assumptions",
         )
-        experiments = self.list_experiments(run.run_id)
+        experiments = self._list_experiments_for_run(run)
         return {
             **context,
             "status": "PASS",
@@ -2166,6 +2166,9 @@ class ArtifactRepository:
 
     def load_model_metrics(self, run_id: str) -> list[dict[str, Any]]:
         run = self._validate_run(run_id)
+        return self._model_metrics_for_run(run)
+
+    def _model_metrics_for_run(self, run: ValidatedRun) -> list[dict[str, Any]]:
         source = self._csv_artifact(run, "model_metrics.csv")
         fields = (
             "model_id",
@@ -2883,8 +2886,11 @@ class ArtifactRepository:
             },
         }
 
-    def list_experiments(self, run_id: str) -> list[dict[str, Any]]:
-        run = self._validate_run(run_id)
+    def _list_experiments_for_run(self, run: ValidatedRun) -> list[dict[str, Any]]:
+        variant_lookup = {
+            row["registered_model_id"]: (row["model_id"], row["algorithm"])
+            for row in self._model_metrics_for_run(run)
+        }
         rows: list[dict[str, Any]] = []
         for experiment_id in self._experiment_ids(run):
             raw_config, raw_result = self._experiment_files(run, experiment_id)
@@ -2897,9 +2903,12 @@ class ArtifactRepository:
                 raise ArtifactIntegrityError(
                     "Experiment configuration and result identities disagree"
                 )
-            variant_id, algorithm = self._variant_and_algorithm(
-                run.run_id, config["model_id"]
-            )
+            identity = variant_lookup.get(config["model_id"])
+            if identity is None:
+                raise ArtifactIntegrityError(
+                    "Experiment model identity is absent from the model metrics table"
+                )
+            variant_id, algorithm = identity
             rows.append(
                 {
                     "experiment_id": experiment_id,
@@ -2918,6 +2927,10 @@ class ArtifactRepository:
             )
         rows.sort(key=lambda item: item["experiment_id"])
         return rows
+
+    def list_experiments(self, run_id: str) -> list[dict[str, Any]]:
+        run = self._validate_run(run_id)
+        return self._list_experiments_for_run(run)
 
     def load_experiment(self, run_id: str, experiment_id: str) -> dict[str, Any]:
         run = self._validate_run(run_id)

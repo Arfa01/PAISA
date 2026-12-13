@@ -11,6 +11,7 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
+from paisa.api.explanations_router import router as explanations_v1_router
 from paisa.api.router_v1 import router as results_v1_router
 from paisa.api.schemas import HealthResponse
 from paisa.config import get_paths
@@ -224,3 +225,4 @@ def predict(ticker: str) -> dict[str, Any]:
 # The additive v1 router reads immutable result artifacts only.  Legacy routes
 # above deliberately retain their existing behavior and response shapes.
 app.include_router(results_v1_router)
+app.include_router(explanations_v1_router)

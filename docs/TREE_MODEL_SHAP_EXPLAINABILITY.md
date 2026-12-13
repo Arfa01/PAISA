@@ -46,6 +46,23 @@ the source artifacts again immediately before publication. It refuses a source
 identity or digest substitution even if the substitute has a superficially
 compatible schema.
 
+### Explaining a newer run
+
+The table above is the October 2026 official pin set, kept in code as
+`OCTOBER_2026_AUTHORITY`. It is enforced when passed as `authority=` and
+whenever the verifier sees the official `XAI-20261024-140320-OGDC-tree-v1`
+pack. Without it, the builder derives every identity and digest from the
+validated inputs: run IDs and integrity roots, model identities from the
+training-run manifest, the holdout size and dates from the comparison's
+`date_alignment.json`, and the training background from `split_manifest.json`.
+The comparison must still be bound, through its `source_roots.json`, to the
+exact training and vertical-slice runs supplied. The verifier reads the same
+values back from the pack's checksum-bound contracts and re-derives every
+digest it can recompute. A derived pack is internally consistent but not
+authenticated; authenticate it with `expected_manifest_sha256` from an
+independent channel. The holdout quality check is named after the actual row
+count (for example `exact_219_date_holdout`).
+
 ## Isolated runtime and SHAP pin
 
 Official explainability runs require `shap==0.54.1`. The authoritative model

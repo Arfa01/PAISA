@@ -2,6 +2,12 @@ import type { ZodType } from "zod";
 
 import { containsProhibitedPublicArtifactText } from "./publicText";
 import {
+  explanationDetailSchema,
+  explanationRunListSchema,
+  localExplanationSchema,
+  type ExplanationDetail,
+  type ExplanationRunList,
+  type LocalExplanation,
   benchmarksSchema,
   drawdownsSchema,
   equityCurvesSchema,
@@ -192,6 +198,7 @@ export class PaisaApiClient {
     path: string,
     schema: ZodType<T>,
     signal?: AbortSignal,
+    timeoutMs = this.timeoutMs,
   ): Promise<T> {
     const controller = new AbortController();
     let timedOut = false;
@@ -204,7 +211,7 @@ export class PaisaApiClient {
     const timer = window.setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, this.timeoutMs);
+    }, timeoutMs);
 
     try {
       const response = await fetch(`${this.baseUrl}${path}`, {
@@ -443,6 +450,49 @@ export class PaisaApiClient {
       comparisonId,
       signal,
     );
+  }
+
+  // The API re-verifies a SHAP pack in full on first load (about 15 s).
+  async listExplanationRuns(signal?: AbortSignal): Promise<ExplanationRunList> {
+    return this.request("/api/v1/explanations", explanationRunListSchema, signal);
+  }
+
+  async getExplanations(
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<ExplanationDetail> {
+    const response = await this.request(
+      `/api/v1/explanations/${encodeURIComponent(runId)}`,
+      explanationDetailSchema,
+      signal,
+      60_000,
+    );
+    assertRunIdentity(response, runId);
+    return response;
+  }
+
+  async getLocalExplanation(
+    runId: string,
+    modelId: string,
+    targetDate: string,
+    signal?: AbortSignal,
+  ): Promise<LocalExplanation> {
+    const response = await this.request(
+      `/api/v1/explanations/${encodeURIComponent(runId)}/local/${encodeURIComponent(
+        modelId,
+      )}/${encodeURIComponent(targetDate)}`,
+      localExplanationSchema,
+      signal,
+      60_000,
+    );
+    assertRunIdentity(response, runId);
+    if (response.model_id !== modelId || response.target_date !== targetDate) {
+      throw new ApiError(
+        "The PAISA API returned an explanation for a different model or date.",
+        "malformed",
+      );
+    }
+    return response;
   }
 
   async getUnifiedComparisonData(

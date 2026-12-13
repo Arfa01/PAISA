@@ -12,6 +12,7 @@ import type {
   VerticalSliceListResponse,
 } from "./api/types";
 import { ExperimentView } from "./components/ExperimentView";
+import { ExplanationsView } from "./components/ExplanationsView";
 import { HistoricalView } from "./components/HistoricalView";
 import { ModelComparisonView } from "./components/ModelComparisonView";
 import { OverviewView } from "./components/OverviewView";
@@ -24,6 +25,7 @@ const DEFAULT_DISCLAIMER = "Academic simulation; not financial advice.";
 type ViewId =
   | "overview"
   | "unified"
+  | "explanations"
   | "history"
   | "models"
   | "portfolios"
@@ -33,11 +35,12 @@ type ViewId =
 const NAVIGATION: Array<{ id: ViewId; label: string; short: string }> = [
   { id: "overview", label: "Overview", short: "01" },
   { id: "unified", label: "Unified comparison", short: "02" },
-  { id: "history", label: "Historical OGDC", short: "03" },
-  { id: "models", label: "Model comparison", short: "04" },
-  { id: "portfolios", label: "Portfolio comparison", short: "05" },
-  { id: "experiment", label: "Experiment detail", short: "06" },
-  { id: "provenance", label: "Data & limitations", short: "07" },
+  { id: "explanations", label: "Explanations (SHAP)", short: "03" },
+  { id: "history", label: "Historical OGDC", short: "04" },
+  { id: "models", label: "Model comparison", short: "05" },
+  { id: "portfolios", label: "Portfolio comparison", short: "06" },
+  { id: "experiment", label: "Experiment detail", short: "07" },
+  { id: "provenance", label: "Data & limitations", short: "08" },
 ];
 
 interface AppProps {
@@ -187,6 +190,9 @@ export function App({ client = defaultApiClient }: AppProps) {
     if (activeView === "unified") {
       return <UnifiedComparisonView client={client} />;
     }
+    if (activeView === "explanations") {
+      return <ExplanationsView client={client} />;
+    }
     if (runs.loading) {
       return <LoadingPanel label="Loading completed PAISA runs…" />;
     }
@@ -326,7 +332,7 @@ export function App({ client = defaultApiClient }: AppProps) {
                 className={`nav-item${activeView === item.id ? " active" : ""}`}
                 aria-current={activeView === item.id ? "page" : undefined}
                 onClick={() => setActiveView(item.id)}
-                disabled={item.id !== "unified" && !visibleCore}
+                disabled={item.id !== "unified" && item.id !== "explanations" && !visibleCore}
               >
                 <span>{item.short}</span>
                 {item.label}

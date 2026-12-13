@@ -918,3 +918,54 @@ class UnifiedConfusionMatricesResponse(UnifiedComparisonContext):
     validation_reference_baselines: list[UnifiedConfusionMatrixRow]
     shared_project_holdout_models: list[UnifiedConfusionMatrixRow]
     shared_project_holdout_reference_baselines: list[UnifiedConfusionMatrixRow]
+
+
+class UnifiedEquityCurvesResponse(UnifiedComparisonContext):
+    total: int
+    limit: int
+    offset: int
+    rows: list[EquityCurveRow]
+
+
+class UnifiedDrawdownsResponse(UnifiedComparisonContext):
+    total: int
+    limit: int
+    offset: int
+    rows: list[DrawdownRow]
+
+
+class UnifiedExperimentsResponse(UnifiedComparisonContext):
+    total: int
+    rows: list[ExperimentListRow]
+
+
+class UnifiedExperimentDetailResponse(UnifiedComparisonContext):
+    variant_id: str
+    algorithm: str
+    configuration: ExperimentConfiguration
+    result: ExperimentResult
+    actual_class_usage: str
+
+
+class UnifiedTradesResponse(UnifiedComparisonContext):
+    experiment_id: str
+    actual_class_usage: str
+    total: int
+    limit: int
+    offset: int
+    rows: list[TradeRow]
+
+
+class UnifiedSnapshotsResponse(UnifiedComparisonContext):
+    experiment_id: str
+    total: int
+    limit: int
+    offset: int
+    rows: list[SnapshotRow]
+
+
+class UnifiedBenchmarksResponse(UnifiedComparisonContext):
+    experiment_id: str
+    cash_only: BenchmarkSnapshotSeries
+    buy_and_hold: BenchmarkSnapshotSeries
+    buy_and_hold_trades: BenchmarkTradeSeries

@@ -37,16 +37,23 @@ from paisa.api.schemas import (
     SourceResponse,
     StockPricesResponse,
     TradesResponse,
+    UnifiedBenchmarksResponse,
     UnifiedCommonDateResponse,
     UnifiedComparisonDetailResponse,
     UnifiedComparisonListResponse,
     UnifiedConfusionMatricesResponse,
+    UnifiedDrawdownsResponse,
+    UnifiedEquityCurvesResponse,
+    UnifiedExperimentDetailResponse,
+    UnifiedExperimentsResponse,
     UnifiedPortfolioMetricsResponse,
     UnifiedPortfolioRankingsResponse,
     UnifiedPredictionMetricsResponse,
     UnifiedPredictionRankingsResponse,
+    UnifiedSnapshotsResponse,
     UnifiedSourcesResponse,
     UnifiedSummaryResponse,
+    UnifiedTradesResponse,
     UnifiedValidationMetricsResponse,
     VerticalSliceDetailResponse,
     VerticalSliceListResponse,
@@ -309,6 +316,121 @@ def get_unified_confusion_matrices(
 ) -> dict[str, Any]:
     return _repository_call(
         lambda: repository.load_unified_confusion_matrices(comparison_id)
+    )
+
+
+@router.get(
+    "/unified-comparisons/{comparison_id}/equity-curves",
+    response_model=UnifiedEquityCurvesResponse,
+)
+def get_unified_equity_curves(
+    comparison_id: str,
+    limit: int = Query(default=200, ge=1, le=MAX_TABLE_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    repository: ArtifactRepository = Depends(get_artifact_repository),
+) -> dict[str, Any]:
+    return _repository_call(
+        lambda: repository.load_unified_equity_curves(
+            comparison_id, limit=limit, offset=offset
+        )
+    )
+
+
+@router.get(
+    "/unified-comparisons/{comparison_id}/drawdowns",
+    response_model=UnifiedDrawdownsResponse,
+)
+def get_unified_drawdowns(
+    comparison_id: str,
+    limit: int = Query(default=200, ge=1, le=MAX_TABLE_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    repository: ArtifactRepository = Depends(get_artifact_repository),
+) -> dict[str, Any]:
+    return _repository_call(
+        lambda: repository.load_unified_drawdowns(
+            comparison_id, limit=limit, offset=offset
+        )
+    )
+
+
+@router.get(
+    "/unified-comparisons/{comparison_id}/experiments",
+    response_model=UnifiedExperimentsResponse,
+)
+def get_unified_experiments(
+    comparison_id: str,
+    repository: ArtifactRepository = Depends(get_artifact_repository),
+) -> dict[str, Any]:
+    return _repository_call(
+        lambda: repository.list_unified_experiments(comparison_id)
+    )
+
+
+@router.get(
+    "/unified-comparisons/{comparison_id}/experiments/{experiment_id}",
+    response_model=UnifiedExperimentDetailResponse,
+)
+def get_unified_experiment(
+    comparison_id: str,
+    experiment_id: str,
+    repository: ArtifactRepository = Depends(get_artifact_repository),
+) -> dict[str, Any]:
+    return _repository_call(
+        lambda: repository.load_unified_experiment(comparison_id, experiment_id)
+    )
+
+
+@router.get(
+    "/unified-comparisons/{comparison_id}/experiments/{experiment_id}/trades",
+    response_model=UnifiedTradesResponse,
+)
+def get_unified_trades(
+    comparison_id: str,
+    experiment_id: str,
+    limit: int = Query(default=200, ge=1, le=MAX_TABLE_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    repository: ArtifactRepository = Depends(get_artifact_repository),
+) -> dict[str, Any]:
+    return _repository_call(
+        lambda: repository.load_unified_trades(
+            comparison_id, experiment_id, limit=limit, offset=offset
+        )
+    )
+
+
+@router.get(
+    "/unified-comparisons/{comparison_id}/experiments/{experiment_id}/snapshots",
+    response_model=UnifiedSnapshotsResponse,
+)
+def get_unified_snapshots(
+    comparison_id: str,
+    experiment_id: str,
+    limit: int = Query(default=200, ge=1, le=MAX_TABLE_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    repository: ArtifactRepository = Depends(get_artifact_repository),
+) -> dict[str, Any]:
+    return _repository_call(
+        lambda: repository.load_unified_snapshots(
+            comparison_id, experiment_id, limit=limit, offset=offset
+        )
+    )
+
+
+@router.get(
+    "/unified-comparisons/{comparison_id}/experiments/{experiment_id}/benchmarks",
+    response_model=UnifiedBenchmarksResponse,
+)
+def get_unified_benchmarks(
+    comparison_id: str,
+    experiment_id: str,
+    limit: int = Query(default=200, ge=1, le=MAX_TABLE_LIMIT),
+    offset: int = Query(default=0, ge=0),
+    repository: ArtifactRepository = Depends(get_artifact_repository),
+) -> dict[str, Any]:
+    return _repository_call(
+        lambda: repository.load_unified_benchmarks(
+            comparison_id, experiment_id, limit=limit, offset=offset
+        )
     )
 
 

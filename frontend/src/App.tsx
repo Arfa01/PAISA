@@ -9,7 +9,12 @@ import type {
   CoreRunData,
   DrawdownRow,
   EquityCurveRow,
+  PortfolioMetricRow,
+  PortfoliosResponse,
+  UnifiedComparisonData,
+  UnifiedExperimentsResponse,
   VerticalSliceListResponse,
+  VerticalSliceSummaryResponse,
 } from "./api/types";
 import { ExperimentView } from "./components/ExperimentView";
 import { ExplanationsView } from "./components/ExplanationsView";
@@ -17,9 +22,97 @@ import { HistoricalView } from "./components/HistoricalView";
 import { ModelComparisonView } from "./components/ModelComparisonView";
 import { OverviewView } from "./components/OverviewView";
 import { PredictView } from "./components/PredictView";
-import { PortfolioComparisonView } from "./components/PortfolioComparisonView";
+import {
+  PortfolioComparisonView,
+  type PortfolioComparisonSourceMeta,
+} from "./components/PortfolioComparisonView";
 import { ProvenanceView } from "./components/ProvenanceView";
 import { UnifiedComparisonView } from "./components/UnifiedComparisonView";
+
+function buildUnifiedPortfolios(
+  unified: UnifiedComparisonData,
+  core: CoreRunData,
+): PortfoliosResponse {
+  const buyAndHoldReturn =
+    unified.summary.reported_outcomes.buy_and_hold_result.total_return;
+  const modelRows: PortfolioMetricRow[] = unified.portfolioMetrics.models.map(
+    (row) => ({
+      portfolio_type: "model",
+      model_id: row.variant_id,
+      portfolio_id: row.portfolio_id,
+      ending_portfolio_value: row.ending_equity,
+      total_return: row.total_return,
+      maximum_drawdown: row.maximum_drawdown,
+      volatility: row.volatility,
+      sharpe_ratio: row.sharpe_ratio,
+      number_of_trades: row.number_of_trades,
+      fees_paid: row.fees_paid,
+      result_versus_buy_and_hold: row.excess_return_vs_buy_and_hold,
+    }),
+  );
+  const benchmarkRows: PortfolioMetricRow[] =
+    unified.portfolioMetrics.benchmarks.map((row) => {
+      const isBuyAndHold = row.benchmark_id === "buy-and-hold";
+      return {
+        portfolio_type: isBuyAndHold ? "buy_and_hold" : "cash_only",
+        model_id: isBuyAndHold ? "BUY-AND-HOLD" : "CASH-ONLY",
+        portfolio_id: row.benchmark_id,
+        ending_portfolio_value: row.ending_equity,
+        total_return: row.total_return,
+        maximum_drawdown: row.maximum_drawdown,
+        volatility: row.volatility,
+        sharpe_ratio: row.sharpe_ratio,
+        number_of_trades: row.number_of_trades,
+        fees_paid: row.fees_paid,
+        result_versus_buy_and_hold: isBuyAndHold
+          ? 0
+          : row.total_return - buyAndHoldReturn,
+      };
+    });
+  const rows = [...modelRows, ...benchmarkRows];
+  return {
+    ...core.portfolios,
+    total: rows.length,
+    rows,
+  };
+}
+
+function buildUnifiedPortfolioSummary(
+  unified: UnifiedComparisonData,
+  core: CoreRunData,
+): VerticalSliceSummaryResponse {
+  const outcomes = unified.summary.reported_outcomes;
+  const bestPortfolioMetric = unified.portfolioMetrics.models.find(
+    (row) =>
+      row.variant_id === outcomes.best_simulated_model_portfolio.variant_id,
+  );
+  return {
+    ...core.summary,
+    best_test_period_simulated_portfolio: {
+      model_id: outcomes.best_simulated_model_portfolio.variant_id,
+      portfolio_id: outcomes.best_simulated_model_portfolio.portfolio_id,
+      ending_portfolio_value: outcomes.best_simulated_model_portfolio.ending_equity,
+      total_return: outcomes.best_simulated_model_portfolio.total_return,
+      sharpe_ratio: bestPortfolioMetric?.sharpe_ratio ?? null,
+      selection_basis: outcomes.best_simulated_model_portfolio.criterion,
+    },
+    lowest_drawdown_portfolio: {
+      model_id: outcomes.lowest_drawdown_model_portfolio.variant_id,
+      portfolio_id: outcomes.lowest_drawdown_model_portfolio.portfolio_id,
+      maximum_drawdown: outcomes.lowest_drawdown_model_portfolio.maximum_drawdown,
+      total_return: outcomes.lowest_drawdown_model_portfolio.total_return,
+    },
+    buy_and_hold_result: {
+      portfolio_id: "buy-and-hold",
+      ending_portfolio_value: outcomes.buy_and_hold_result.ending_equity,
+      total_return: outcomes.buy_and_hold_result.total_return,
+      maximum_drawdown: outcomes.buy_and_hold_result.maximum_drawdown,
+      fees_paid: outcomes.buy_and_hold_result.fees_paid,
+    },
+    any_model_portfolio_beat_buy_and_hold:
+      outcomes.any_model_beat_buy_and_hold.value,
+  };
+}
 
 const DEFAULT_DISCLAIMER = "Academic simulation; not financial advice.";
 
@@ -76,20 +169,46 @@ export function App({ client = defaultApiClient }: AppProps) {
   const [reloadRuns, setReloadRuns] = useState(0);
   const [reloadCore, setReloadCore] = useState(0);
   const [portfolioSeries, setPortfolioSeries] = useState<{
-    runId: string;
+    scopeKey: string;
     equityRows: EquityCurveRow[];
     drawdownRows: DrawdownRow[];
     loading: boolean;
     error: string | null;
   }>({
-    runId: "",
+    scopeKey: "",
     equityRows: [],
     drawdownRows: [],
     loading: false,
     error: null,
   });
+  const [unifiedState, setUnifiedState] = useState<{
+    data: UnifiedComparisonData | null;
+    experiments: UnifiedExperimentsResponse | null;
+    loading: boolean;
+  }>({
+    data: null,
+    experiments: null,
+    loading: false,
+  });
   const visibleCore =
     core.data?.detail.run_id === selectedRunId ? core.data : null;
+
+  const activeUnified = useMemo(() => {
+    const candidate = unifiedState.data;
+    if (!candidate || !selectedRunId) return null;
+    const boundBaseline = candidate.sources.sources.find(
+      (source) => source.role === "baseline_vertical_slice",
+    );
+    return boundBaseline?.run_id === selectedRunId ? candidate : null;
+  }, [selectedRunId, unifiedState.data]);
+
+  const activeUnifiedExperiments =
+    activeUnified &&
+    unifiedState.experiments?.comparison_id === activeUnified.detail.comparison_id
+      ? unifiedState.experiments
+      : null;
+
+  const activeComparisonId = activeUnified?.detail.comparison_id ?? null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -119,7 +238,7 @@ export function App({ client = defaultApiClient }: AppProps) {
     const controller = new AbortController();
     setCore({ data: null, loading: true, error: null });
     setPortfolioSeries({
-      runId: "",
+      scopeKey: "",
       equityRows: [],
       drawdownRows: [],
       loading: false,
@@ -141,23 +260,111 @@ export function App({ client = defaultApiClient }: AppProps) {
   }, [client, reloadCore, selectedRunId]);
 
   useEffect(() => {
-    if (activeView !== "portfolios" || !selectedRunId || !visibleCore) return;
+    if (
+      !selectedRunId ||
+      !visibleCore ||
+      typeof client.listUnifiedComparisons !== "function"
+    ) {
+      setUnifiedState({ data: null, experiments: null, loading: false });
+      return;
+    }
+    const controller = new AbortController();
+    setUnifiedState({ data: null, experiments: null, loading: true });
+    client
+      .listUnifiedComparisons(controller.signal)
+      .then(async (inventory) => {
+        if (controller.signal.aborted) return;
+        const candidateIds: string[] = [];
+        if (inventory.default_comparison_id) {
+          candidateIds.push(inventory.default_comparison_id);
+        }
+        for (const row of inventory.rows) {
+          if (!candidateIds.includes(row.comparison_id)) {
+            candidateIds.push(row.comparison_id);
+          }
+        }
+        for (const comparisonId of candidateIds) {
+          if (controller.signal.aborted) return;
+          try {
+            const comparisonData = await client.getUnifiedComparisonData(
+              comparisonId,
+              controller.signal,
+            );
+            if (controller.signal.aborted) return;
+            const boundBaseline = comparisonData.sources.sources.find(
+              (source) => source.role === "baseline_vertical_slice",
+            );
+            if (boundBaseline?.run_id !== selectedRunId) continue;
+            let unifiedExps: UnifiedExperimentsResponse | null = null;
+            if (typeof client.getUnifiedExperiments === "function") {
+              try {
+                unifiedExps = await client.getUnifiedExperiments(
+                  comparisonId,
+                  controller.signal,
+                );
+              } catch {
+                unifiedExps = null;
+              }
+            }
+            if (!controller.signal.aborted) {
+              setUnifiedState({
+                data: comparisonData,
+                experiments: unifiedExps,
+                loading: false,
+              });
+            }
+            return;
+          } catch {
+            // Try next candidate or fall back cleanly to the vertical slice.
+          }
+        }
+        if (!controller.signal.aborted) {
+          setUnifiedState({ data: null, experiments: null, loading: false });
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setUnifiedState({ data: null, experiments: null, loading: false });
+        }
+      });
+    return () => controller.abort();
+  }, [client, reloadCore, selectedRunId, visibleCore]);
+
+  useEffect(() => {
+    if (
+      activeView !== "portfolios" ||
+      !selectedRunId ||
+      !visibleCore ||
+      unifiedState.loading
+    ) {
+      return;
+    }
+    const useUnified =
+      Boolean(activeComparisonId) &&
+      typeof client.getAllUnifiedEquityCurves === "function" &&
+      typeof client.getAllUnifiedDrawdowns === "function";
+    const scopeKey = useUnified
+      ? `unified:${activeComparisonId}`
+      : `vsl:${selectedRunId}`;
     const controller = new AbortController();
     setPortfolioSeries({
-      runId: selectedRunId,
+      scopeKey,
       equityRows: [],
       drawdownRows: [],
       loading: true,
       error: null,
     });
-    Promise.all([
-      client.getAllEquityCurves(selectedRunId, controller.signal),
-      client.getAllDrawdowns(selectedRunId, controller.signal),
-    ])
+    const curvesPromise = useUnified
+      ? client.getAllUnifiedEquityCurves(activeComparisonId!, controller.signal)
+      : client.getAllEquityCurves(selectedRunId, controller.signal);
+    const drawdownsPromise = useUnified
+      ? client.getAllUnifiedDrawdowns(activeComparisonId!, controller.signal)
+      : client.getAllDrawdowns(selectedRunId, controller.signal);
+    Promise.all([curvesPromise, drawdownsPromise])
       .then(([equityRows, drawdownRows]) => {
         if (!controller.signal.aborted) {
           setPortfolioSeries({
-            runId: selectedRunId,
+            scopeKey,
             equityRows,
             drawdownRows,
             loading: false,
@@ -168,7 +375,7 @@ export function App({ client = defaultApiClient }: AppProps) {
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
           setPortfolioSeries({
-            runId: selectedRunId,
+            scopeKey,
             equityRows: [],
             drawdownRows: [],
             loading: false,
@@ -177,7 +384,14 @@ export function App({ client = defaultApiClient }: AppProps) {
         }
       });
     return () => controller.abort();
-  }, [activeView, client, selectedRunId, visibleCore]);
+  }, [
+    activeComparisonId,
+    activeView,
+    client,
+    selectedRunId,
+    unifiedState.loading,
+    visibleCore,
+  ]);
 
   const retryRuns = useCallback(() => setReloadRuns((value) => value + 1), []);
   const retryCore = useCallback(() => setReloadCore((value) => value + 1), []);
@@ -250,32 +464,98 @@ export function App({ client = defaultApiClient }: AppProps) {
         );
       case "models":
         return (
-          <ModelComparisonView models={visibleCore.models} summary={visibleCore.summary} />
-        );
-      case "portfolios":
-        return (
-          <PortfolioComparisonView
-            portfolios={visibleCore.portfolios}
+          <ModelComparisonView
+            models={visibleCore.models}
             summary={visibleCore.summary}
-            equityRows={portfolioSeries.equityRows}
-            drawdownRows={portfolioSeries.drawdownRows}
-            loading={portfolioSeries.loading}
-            error={portfolioSeries.error}
+            unified={activeUnified}
           />
         );
-      case "experiment":
+      case "portfolios": {
+        const useUnifiedCurves =
+          Boolean(activeUnified) &&
+          typeof client.getAllUnifiedEquityCurves === "function" &&
+          typeof client.getAllUnifiedDrawdowns === "function";
+        const expectedScopeKey = useUnifiedCurves
+          ? `unified:${activeUnified!.detail.comparison_id}`
+          : `vsl:${selectedRunId}`;
+        const portfolioData =
+          useUnifiedCurves && activeUnified
+            ? buildUnifiedPortfolios(activeUnified, visibleCore)
+            : visibleCore.portfolios;
+        const portfolioSummary =
+          useUnifiedCurves && activeUnified
+            ? buildUnifiedPortfolioSummary(activeUnified, visibleCore)
+            : visibleCore.summary;
+        const sourceMeta: PortfolioComparisonSourceMeta | null =
+          useUnifiedCurves && activeUnified
+            ? {
+                runId: activeUnified.detail.comparison_id,
+                windowLabel: activeUnified.detail.holdout_term,
+                targetStart:
+                  activeUnified.commonDateContract.shared_project_holdout
+                    .target_start,
+                targetEnd:
+                  activeUnified.commonDateContract.shared_project_holdout
+                    .target_end,
+                commonCount:
+                  activeUnified.commonDateContract.shared_project_holdout
+                    .common_count,
+              }
+            : null;
+        const scopeMatches = portfolioSeries.scopeKey === expectedScopeKey;
+        return (
+          <PortfolioComparisonView
+            portfolios={portfolioData}
+            summary={portfolioSummary}
+            equityRows={scopeMatches ? portfolioSeries.equityRows : []}
+            drawdownRows={scopeMatches ? portfolioSeries.drawdownRows : []}
+            loading={unifiedState.loading || portfolioSeries.loading || !scopeMatches}
+            error={scopeMatches ? portfolioSeries.error : null}
+            sourceMeta={sourceMeta}
+          />
+        );
+      }
+      case "experiment": {
+        const useUnifiedExperiments =
+          Boolean(activeUnified && activeUnifiedExperiments) &&
+          typeof client.getUnifiedExperiment === "function";
         return (
           <ExperimentView
             client={client}
             runId={selectedRunId}
-            experiments={visibleCore.experiments}
+            experiments={
+              useUnifiedExperiments && activeUnifiedExperiments
+                ? activeUnifiedExperiments
+                : visibleCore.experiments
+            }
+            comparisonId={
+              useUnifiedExperiments && activeUnified
+                ? activeUnified.detail.comparison_id
+                : null
+            }
+            dateWindow={
+              useUnifiedExperiments && activeUnified
+                ? {
+                    targetStart:
+                      activeUnified.commonDateContract.shared_project_holdout
+                        .target_start,
+                    targetEnd:
+                      activeUnified.commonDateContract.shared_project_holdout
+                        .target_end,
+                    commonCount:
+                      activeUnified.commonDateContract.shared_project_holdout
+                        .common_count,
+                  }
+                : null
+            }
           />
         );
+      }
       case "provenance":
         return <ProvenanceView source={visibleCore.source} />;
       case "overview":
       default:
-        return <OverviewView data={visibleCore} />;
+        return <OverviewView data={visibleCore} unified={activeUnified} />;
     }
   }
 
@@ -304,7 +584,7 @@ export function App({ client = defaultApiClient }: AppProps) {
               setSelectedRunId(nextRunId);
               setCore({ data: null, loading: Boolean(nextRunId), error: null });
               setPortfolioSeries({
-                runId: "",
+                scopeKey: "",
                 equityRows: [],
                 drawdownRows: [],
                 loading: false,

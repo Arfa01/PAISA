@@ -103,6 +103,13 @@ All routes below use `GET` and are beneath `/api/v1`.
 | `/unified-comparisons/{comparison_id}/portfolio-rankings` | Separate model-portfolio return, drawdown, and fee rankings. |
 | `/unified-comparisons/{comparison_id}/common-date-contract` | Ordered validation and shared project holdout alignment keys. |
 | `/unified-comparisons/{comparison_id}/confusion-matrices` | Persisted validation and shared project holdout confusion matrices. |
+| `/unified-comparisons/{comparison_id}/equity-curves` | Paginated daily equity curves and drawdowns for all models in the comparison plus cash-only and buy-and-hold benchmarks on their common dates. |
+| `/unified-comparisons/{comparison_id}/drawdowns` | Paginated daily drawdowns for all models in the comparison plus benchmarks on their common dates. |
+| `/unified-comparisons/{comparison_id}/experiments` | Experiment IDs, model bindings, common date windows, and portfolio summaries for every model in the comparison. |
+| `/unified-comparisons/{comparison_id}/experiments/{experiment_id}` | Persisted experiment configuration and common-window result for one model in the comparison (including LSTMs). |
+| `/unified-comparisons/{comparison_id}/experiments/{experiment_id}/trades` | Paginated strategy trade ledger for one model in the comparison. |
+| `/unified-comparisons/{comparison_id}/experiments/{experiment_id}/snapshots` | Paginated daily portfolio snapshots for one model in the comparison. |
+| `/unified-comparisons/{comparison_id}/experiments/{experiment_id}/benchmarks` | Paginated cash-only snapshots, buy-and-hold snapshots, and buy-and-hold trades for one model in the comparison. |
 
 The API never accepts a client-provided artifact filename or filesystem path.
 `run_id`, `comparison_id`, `experiment_id`, and `ticker` are identifiers, not

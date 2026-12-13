@@ -332,25 +332,25 @@ function validatePageSize(
 export const equityCurvesSchema = pageSchema(equityCurveRowSchema).superRefine(validatePageSize);
 export const drawdownsSchema = pageSchema(drawdownRowSchema).superRefine(validatePageSize);
 
+export const experimentListRowSchema = z.object({
+  experiment_id: text,
+  variant_id: text,
+  registered_model_id: text,
+  algorithm: text,
+  portfolio_id: text,
+  symbol: text,
+  evaluation_dates: evaluationDateRangeSchema,
+  ending_equity: money,
+  total_return: finite,
+  maximum_drawdown: finite,
+  sharpe_ratio: nullableFinite,
+  number_of_trades: nonNegativeInteger,
+});
+
 export const experimentsSchema = requireExactRowCount(z.object({
   ...runContextShape,
   total: nonNegativeInteger,
-  rows: z.array(
-    z.object({
-      experiment_id: text,
-      variant_id: text,
-      registered_model_id: text,
-      algorithm: text,
-      portfolio_id: text,
-      symbol: text,
-      evaluation_dates: evaluationDateRangeSchema,
-      ending_equity: money,
-      total_return: finite,
-      maximum_drawdown: finite,
-      sharpe_ratio: nullableFinite,
-      number_of_trades: nonNegativeInteger,
-    }),
-  ).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  rows: z.array(experimentListRowSchema).max(MAX_UNPAGINATED_COLLECTION_SIZE),
 }));
 
 const experimentConfigurationSchema = z.object({
@@ -1433,3 +1433,83 @@ export const localExplanationSchema = z.object({
 export type ExplanationRunList = z.infer<typeof explanationRunListSchema>;
 export type ExplanationDetail = z.infer<typeof explanationDetailSchema>;
 export type LocalExplanation = z.infer<typeof localExplanationSchema>;
+
+function unifiedPageSchema<T extends z.ZodTypeAny>(rowSchema: T) {
+  return z.object({
+    ...unifiedContextShape,
+    total: nonNegativeInteger,
+    limit: integer.positive().max(MAX_TABLE_PAGE_SIZE),
+    offset: nonNegativeInteger,
+    rows: z.array(rowSchema).max(MAX_TABLE_PAGE_SIZE),
+  });
+}
+
+export const unifiedEquityCurvesSchema =
+  unifiedPageSchema(equityCurveRowSchema).superRefine(validatePageSize);
+
+export const unifiedDrawdownsSchema =
+  unifiedPageSchema(drawdownRowSchema).superRefine(validatePageSize);
+
+export const unifiedExperimentsSchema = requireExactRowCount(
+  z.object({
+    ...unifiedContextShape,
+    total: nonNegativeInteger,
+    rows: z.array(experimentListRowSchema).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  }),
+);
+
+export const unifiedExperimentDetailSchema = z
+  .object({
+    ...unifiedContextShape,
+    variant_id: text,
+    algorithm: text,
+    configuration: experimentConfigurationSchema,
+    result: experimentResultSchema,
+    actual_class_usage: text,
+  })
+  .superRefine((value, context) => {
+    if (value.configuration.experiment_id !== value.result.experiment_id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "experiment identifiers must agree",
+        path: ["result", "experiment_id"],
+      });
+    }
+  });
+
+export const unifiedTradesSchema = unifiedPageSchema(tradeRowSchema)
+  .extend({
+    experiment_id: text,
+    actual_class_usage: text,
+  })
+  .superRefine(validatePageSize);
+
+export const unifiedSnapshotsSchema = unifiedPageSchema(snapshotRowSchema)
+  .extend({
+    experiment_id: text,
+  })
+  .superRefine(validatePageSize);
+
+export const unifiedBenchmarksSchema = z.object({
+  ...unifiedContextShape,
+  experiment_id: text,
+  cash_only: benchmarkSnapshotSeriesSchema,
+  buy_and_hold: benchmarkSnapshotSeriesSchema,
+  buy_and_hold_trades: z
+    .object({
+      portfolio_id: text,
+      total: nonNegativeInteger,
+      limit: integer.positive().max(MAX_TABLE_PAGE_SIZE),
+      offset: nonNegativeInteger,
+      rows: z.array(tradeRowSchema).max(MAX_TABLE_PAGE_SIZE),
+    })
+    .superRefine((value, context) => {
+      if (value.rows.length > value.limit) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "rows must not exceed limit",
+          path: ["rows"],
+        });
+      }
+    }),
+});

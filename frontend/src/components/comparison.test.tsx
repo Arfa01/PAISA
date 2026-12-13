@@ -2,9 +2,11 @@ import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import {
+  COMPARISON_ID,
   drawdownRows,
   equityRows,
   makeCoreRunData,
+  makeUnifiedComparisonData,
 } from "../test/fixtures";
 import { ModelComparisonView } from "./ModelComparisonView";
 import { PortfolioComparisonView } from "./PortfolioComparisonView";
@@ -25,6 +27,39 @@ describe("model comparison leaderboard", () => {
     expect(screen.getByText("Different criteria:").closest("p")).toHaveTextContent(
       "M-001 was selected using validation prediction quality",
     );
+    expect(screen.getAllByTestId("plotly-chart")).toHaveLength(2);
+  });
+
+  it("renders all six models on common dates when unified comparison data is provided", () => {
+    const data = makeCoreRunData();
+    const unified = makeUnifiedComparisonData();
+    unified.summary.reported_outcomes.validation_selected_model = {
+      ...unified.summary.reported_outcomes.validation_selected_model,
+      variant_id: "M-005",
+      registered_model_id: unified.detail.models[4]!.registered_model_id,
+    };
+
+    render(
+      <ModelComparisonView
+        models={data.models}
+        summary={data.summary}
+        unified={unified}
+      />,
+    );
+
+    const table = screen.getByRole("table", {
+      name: "Validation and test prediction metrics by model",
+    });
+    for (const modelId of ["M-001", "M-002", "M-003", "M-004", "M-005", "M-006"]) {
+      expect(
+        within(table).getByRole("row", { name: new RegExp(modelId) }),
+      ).toBeInTheDocument();
+    }
+    expect(
+      screen.getByLabelText("Comparison run and common date windows"),
+    ).toHaveTextContent(COMPARISON_ID);
+    const m5Row = within(table).getByRole("row", { name: /M-005/ });
+    expect(within(m5Row).getByText("Validation selected")).toBeInTheDocument();
     expect(screen.getAllByTestId("plotly-chart")).toHaveLength(2);
   });
 });

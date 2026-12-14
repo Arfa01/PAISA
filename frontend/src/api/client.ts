@@ -24,6 +24,7 @@ import {
   portfoliosSchema,
   predictionSchema,
   selectedPredictionSchema,
+  evaluatedPredictionSchema,
   snapshotsSchema,
   sourceSchema,
   tradesSchema,
@@ -1135,7 +1136,7 @@ export class PaisaApiClient {
     const query = targetDate ? `?target_date=${encodeURIComponent(targetDate)}` : "";
     const response = await this.request(
       `/api/v1/predictions/selected/${encodeURIComponent(ticker)}${query}`,
-      selectedPredictionSchema,
+      targetDate ? evaluatedPredictionSchema : selectedPredictionSchema,
       signal,
     );
     if (response.ticker !== ticker.toUpperCase()) {

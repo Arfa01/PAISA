@@ -1631,6 +1631,34 @@ export const selectedPredictionSchema = z.object({
   disclaimer: academicDisclaimer,
 });
 
+// Offline tree_shap and lstm_shap record reconstructed minus direct probability.
+// Forecast packs instead report an absolute error. Keep their validator separate.
+export const evaluatedPredictionSchema = selectedPredictionSchema.extend({
+  mode: z.literal("evaluated_past_session"),
+  forecast_id: z.null(),
+  actual_outcome: selectedActualOutcomeSchema,
+  local_explanation: selectedLocalExplanationSchema.extend({
+    additivity_error: finite,
+    explanation_run_id: explanationRunId,
+    source_pack_run_id: explanationRunId,
+    contributions: z.array(selectedLocalContributionSchema).min(1).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  }).nullable(),
+}).refine((row) => {
+  const local = row.local_explanation;
+  if (!local) return true;
+  const reconstructed = local.contributions.reduce(
+    (sum, item) => sum + item.shap_value, local.expected_value,
+  );
+  const algorithm = row.selected_model.algorithm;
+  const tolerance = new Map([
+    ["random_forest", 5e-5], ["xgboost", 1e-6], ["lstm", 5e-4],
+  ]).get(algorithm);
+  if (tolerance === undefined) return false;
+  return Math.abs(local.additivity_error) <= tolerance &&
+    Math.abs(reconstructed - local.probability_up - local.additivity_error) <= 1e-9 &&
+    Math.abs(local.probability_up - row.prediction.class_probabilities.up) <= 1e-4;
+}, { message: "Historical contributions disagree with the evaluated probability" });
+
 const finiteNumber = z.number().finite();
 
 const bootstrapComparisonSchema = z.object({

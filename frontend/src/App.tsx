@@ -159,7 +159,9 @@ const initialAsyncState = <T,>(): AsyncState<T> => ({
 });
 
 export function App({ client = defaultApiClient }: AppProps) {
-  const [activeView, setActiveView] = useState<ViewId>("overview");
+  const [activeView, setActiveView] = useState<ViewId>(
+    window.location.hash === "#explanations" ? "explanations" : "overview",
+  );
   const [runs, setRuns] = useState<AsyncState<VerticalSliceListResponse>>(
     initialAsyncState,
   );
@@ -576,7 +578,7 @@ export function App({ client = defaultApiClient }: AppProps) {
           </div>
           <div>
             <p className="brand-name">PAISA</p>
-            <p className="brand-subtitle">Predictive AI Stock Assessment</p>
+            <a className="brand-subtitle" href="/" style={{ color: "inherit" }}>← Investor platform</a>
           </div>
         </div>
         <div className="run-control">

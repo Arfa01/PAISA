@@ -93,12 +93,12 @@ class ControlStore:
 
                 CREATE TABLE IF NOT EXISTS schedule_config (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
-                    enabled INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1,
                     daily_time_pkt TEXT NOT NULL DEFAULT '16:30',
                     retry_time_pkt TEXT NOT NULL DEFAULT '08:00',
                     run_prices_and_forecast INTEGER NOT NULL DEFAULT 1,
-                    run_news INTEGER NOT NULL DEFAULT 0,
-                    monthly_retrain_enabled INTEGER NOT NULL DEFAULT 0,
+                    run_news INTEGER NOT NULL DEFAULT 1,
+                    quarterly_retrain_enabled INTEGER NOT NULL DEFAULT 0,
                     updated_at_utc TEXT NOT NULL,
                     updated_by TEXT NOT NULL
                 );
@@ -137,18 +137,42 @@ class ControlStore:
 
                 CREATE INDEX IF NOT EXISTS idx_job_logs_job_seq
                     ON job_logs(job_id, seq);
+                CREATE TABLE IF NOT EXISTS prediction_history (
+                    ticker TEXT NOT NULL,
+                    target_session_date TEXT NOT NULL,
+                    forecast_id TEXT NOT NULL,
+                    forecast_created_at_utc TEXT NOT NULL,
+                    as_of_data_date TEXT NOT NULL,
+                    model_variant_id TEXT NOT NULL,
+                    probability_up REAL NOT NULL,
+                    predicted_direction TEXT NOT NULL,
+                    actual_close_prev REAL,
+                    actual_close_target REAL,
+                    actual_direction TEXT,
+                    prev_day_direction TEXT,
+                    scored_at_utc TEXT,
+                    PRIMARY KEY (ticker, target_session_date)
+                );
                 CREATE INDEX IF NOT EXISTS idx_jobs_status
                     ON jobs(status, created_at_utc);
                 """
             )
+            conn.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(schedule_config)")}
+            if "quarterly_retrain_enabled" not in columns:
+                # Preserve existing schedules and require a fresh opt-in to quarterly retraining.
+                conn.execute(
+                    "ALTER TABLE schedule_config ADD COLUMN quarterly_retrain_enabled "
+                    "INTEGER NOT NULL DEFAULT 0"
+                )
             now = utc_now_iso()
             conn.execute(
                 """
                 INSERT OR IGNORE INTO schedule_config (
                     id, enabled, daily_time_pkt, retry_time_pkt,
-                    run_prices_and_forecast, run_news, monthly_retrain_enabled,
+                    run_prices_and_forecast, run_news, quarterly_retrain_enabled,
                     updated_at_utc, updated_by
-                ) VALUES (1, 0, '16:30', '08:00', 1, 0, 0, ?, 'system')
+                ) VALUES (1, 1, '16:30', '08:00', 1, 1, 0, ?, 'system')
                 """,
                 (now,),
             )
@@ -165,6 +189,64 @@ class ControlStore:
                     """,
                     (key, json.dumps(value), now),
                 )
+
+    def record_prediction(self, forecast: dict[str, Any]) -> None:
+        prediction = forecast["prediction"]
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO prediction_history (
+                    ticker, target_session_date, forecast_id, forecast_created_at_utc,
+                    as_of_data_date, model_variant_id, probability_up, predicted_direction
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(ticker, target_session_date) DO NOTHING
+                """,
+                (
+                    forecast["ticker"], forecast["estimated_next_session_date"],
+                    forecast["forecast_id"], forecast["generated_at"], forecast["latest_data_date"],
+                    forecast["selected_model"]["variant_id"], prediction["class_probabilities"]["up"],
+                    prediction["predicted_direction"],
+                ),
+            )
+
+    def score_predictions(self, ticker: str, closes: dict[str, float]) -> None:
+        with self._connect() as conn:
+            pending = {
+                row["target_session_date"]
+                for row in conn.execute(
+                    "SELECT target_session_date FROM prediction_history "
+                    "WHERE ticker = ? AND scored_at_utc IS NULL",
+                    (ticker,),
+                )
+            }
+            ordered = sorted(closes.items())
+            now = utc_now_iso()
+            for index, (target_date, close) in enumerate(ordered):
+                if target_date not in pending or index == 0:
+                    continue
+                previous_close = ordered[index - 1][1]
+                baseline = None
+                if index >= 2:
+                    baseline = "up" if previous_close > ordered[index - 2][1] else "down"
+                conn.execute(
+                    """
+                    UPDATE prediction_history SET actual_close_prev = ?, actual_close_target = ?,
+                        actual_direction = ?, prev_day_direction = ?, scored_at_utc = ?
+                    WHERE ticker = ? AND target_session_date = ? AND scored_at_utc IS NULL
+                    """,
+                    (previous_close, close, "up" if close > previous_close else "down",
+                     baseline, now, ticker, target_date),
+                )
+
+    def prediction_history(self, ticker: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            return [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT * FROM prediction_history WHERE ticker = ? ORDER BY target_session_date DESC",
+                    (ticker,),
+                )
+            ]
 
     # ---- Sessions ----
 
@@ -372,7 +454,7 @@ class ControlStore:
             row = conn.execute(
                 """
                 SELECT enabled, daily_time_pkt, retry_time_pkt,
-                       run_prices_and_forecast, run_news, monthly_retrain_enabled,
+                       run_prices_and_forecast, run_news, quarterly_retrain_enabled,
                        updated_at_utc, updated_by
                 FROM schedule_config
                 WHERE id = 1
@@ -385,7 +467,7 @@ class ControlStore:
             "retry_time_pkt": row["retry_time_pkt"],
             "run_prices_and_forecast": bool(row["run_prices_and_forecast"]),
             "run_news": bool(row["run_news"]),
-            "monthly_retrain_enabled": bool(row["monthly_retrain_enabled"]),
+            "quarterly_retrain_enabled": bool(row["quarterly_retrain_enabled"]),
             "updated_at_utc": row["updated_at_utc"],
             "updated_by": row["updated_by"],
         }
@@ -398,7 +480,7 @@ class ControlStore:
         retry_time_pkt: str,
         run_prices_and_forecast: bool,
         run_news: bool,
-        monthly_retrain_enabled: bool,
+        quarterly_retrain_enabled: bool,
         updated_by: str,
     ) -> dict[str, Any]:
         now = utc_now_iso()
@@ -411,7 +493,7 @@ class ControlStore:
                     retry_time_pkt = ?,
                     run_prices_and_forecast = ?,
                     run_news = ?,
-                    monthly_retrain_enabled = ?,
+                    quarterly_retrain_enabled = ?,
                     updated_at_utc = ?,
                     updated_by = ?
                 WHERE id = 1
@@ -422,7 +504,7 @@ class ControlStore:
                     retry_time_pkt,
                     int(run_prices_and_forecast),
                     int(run_news),
-                    int(monthly_retrain_enabled),
+                    int(quarterly_retrain_enabled),
                     now,
                     updated_by,
                 ),

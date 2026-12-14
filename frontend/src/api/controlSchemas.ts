@@ -4,6 +4,24 @@ import { ACADEMIC_DISCLAIMER } from "./schemas";
 
 const disclaimer = z.literal(ACADEMIC_DISCLAIMER);
 
+const direction = z.enum(["up", "down"]);
+export const predictionHistorySchema = z.object({
+  ticker: z.string(),
+  scored_sessions: z.number().int().nonnegative(),
+  hit_rate: z.number().min(0).max(1).nullable(),
+  previous_day_hit_rate: z.number().min(0).max(1).nullable(),
+  rows: z.array(z.object({
+    forecast_id: z.string(),
+    target_session_date: z.string(),
+    model_variant_id: z.string(),
+    probability_up: z.number().min(0).max(1),
+    predicted_direction: direction,
+    actual_direction: direction.nullable(),
+  })),
+  disclaimer,
+});
+export type PredictionHistory = z.infer<typeof predictionHistorySchema>;
+
 export const authSessionSchema = z.object({
   auth_enabled: z.boolean(),
   auth_configured: z.boolean(),
@@ -51,7 +69,7 @@ export const adminScheduleSchema = z.object({
   retry_time_pkt: z.string(),
   run_prices_and_forecast: z.boolean(),
   run_news: z.boolean(),
-  monthly_retrain_enabled: z.boolean(),
+  quarterly_retrain_enabled: z.boolean(),
   updated_at_utc: z.string().nullable().optional(),
   updated_by: z.string().nullable().optional(),
   disclaimer,

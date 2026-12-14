@@ -1,4 +1,4 @@
-"""PKT (Asia/Karachi) daily & monthly job scheduler for PAISA (Task 7 Phase 3).
+"""PKT (Asia/Karachi) daily & quarterly job scheduler for PAISA (Task 7 Phase 3).
 
 Uses Python stdlib ``zoneinfo`` (zero extra dependencies) and persists
 last-triggered markers in ``ControlStore`` so worker restarts never
@@ -6,7 +6,7 @@ double-trigger a scheduled slot.
 
 Daily jobs update live dated price snapshots and rebuild the verified forecast
 pack (``FCT-*``) only — they NEVER modify frozen evaluation runs. Optional
-monthly retrains create an unpromoted candidate ``CMP-*`` pack requiring manual
+quarterly retrains create an unpromoted candidate ``CMP-*`` pack requiring manual
 admin promotion.
 
 Academic simulation; not financial advice.
@@ -70,7 +70,7 @@ class PktScheduler:
             return None
 
         today_str = now_pkt.strftime("%Y-%m-%d")
-        month_str = now_pkt.strftime("%Y-%m")
+        quarter = f"{now_pkt.year}-Q{(now_pkt.month - 1) // 3 + 1}"
         now_hm = (now_pkt.hour, now_pkt.minute)
         daily_hm = _parse_hhmm(schedule["daily_time_pkt"])
         retry_hm = _parse_hhmm(schedule["retry_time_pkt"])
@@ -130,20 +130,21 @@ class PktScheduler:
                 return job
             return None
 
-        # 4) Optional monthly candidate retrain (1st business day of month, never auto-promoted)
+        # 4) Optional candidate retrain at the start of each calendar quarter.
         if (
-            schedule["monthly_retrain_enabled"]
+            schedule["quarterly_retrain_enabled"]
+            and now_pkt.month in {1, 4, 7, 10}
             and now_pkt.day <= 3
             and now_hm >= daily_hm
-            and state.get("last_monthly_retrain_month") != month_str
+            and state.get("last_quarterly_retrain_quarter") != quarter
         ):
             job = self._try_enqueue(
                 JobType.RUN_COMPARISON_AND_SHAP,
-                trigger_source="scheduled_monthly",
-                params={"scheduled_month_pkt": month_str},
+                trigger_source="scheduled_quarterly",
+                params={"scheduled_quarter_pkt": quarter},
             )
             if job is not None:
-                state["last_monthly_retrain_month"] = month_str
+                state["last_quarterly_retrain_quarter"] = quarter
                 _save_state(self.store, state)
                 return job
             return None

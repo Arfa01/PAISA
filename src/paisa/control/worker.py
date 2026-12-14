@@ -393,6 +393,22 @@ def _fetch_pypsx_csv_bytes(ctx: JobContext, ticker: str) -> bytes:
     return buf.getvalue().encode("utf-8")
 
 
+def _has_verified_forecast(ctx: JobContext, ticker: str, latest_date: str) -> bool:
+    from paisa.experiments.selected_forecast import verify_forecast_pack
+
+    root = ctx.runs_root / "forecasts"
+    active = ctx.store.get_active_pointer("active_comparison")
+    comparison_id = active["run_id"] if active else os.getenv("PAISA_DEFAULT_UNIFIED_COMPARISON_RUN_ID")
+    for candidate in sorted(root.glob(f"FCT-*-{ticker}*"), reverse=True):
+        try:
+            forecast = verify_forecast_pack(candidate, expected_comparison_id=comparison_id)
+        except (ValueError, OSError):
+            continue
+        if forecast["ticker"] == ticker and forecast["latest_data_date"] == latest_date:
+            return True
+    return False
+
+
 def _default_refresh_prices_and_forecast_handler(
     ctx: JobContext,
     *,
@@ -408,17 +424,40 @@ def _default_refresh_prices_and_forecast_handler(
         else list(settings.get("stocks") or ["OGDC"])
     )
     fetcher = price_fetcher or _fetch_pypsx_csv_bytes
+    forecast_ticker = str(explicit_ticker or "OGDC").strip().upper()
     snapshots: list[dict[str, Any]] = []
+    previous_forecast_date = None
     for sym in tickers:
         if ctx.is_cancel_requested():
             raise JobCancelledError(f"Job cancelled before fetching prices for {sym}.")
         ctx.log(f"Fetching latest daily prices for {sym}...")
         raw_csv = fetcher(ctx, sym)
-        snap = write_dated_price_snapshot(
-            runs_root=ctx.runs_root,
-            job_id=ctx.job["job_id"],
-            ticker=sym,
-            raw_csv=raw_csv,
+        latest_date, _ = validate_price_csv_bytes(raw_csv)
+        previous = latest_live_price_snapshot(ctx.runs_root, sym)
+        snap = None
+        if previous is not None:
+            previous_csv = previous.read_bytes()
+            previous_date, previous_count = validate_price_csv_bytes(previous_csv)
+            if latest_date < previous_date:
+                raise PriceSnapshotValidationError(f"Latest prices for {sym} regress to {latest_date}.")
+            if latest_date == previous_date:
+                if sym == forecast_ticker:
+                    previous_forecast_date = previous_date
+                snap = {
+                    "ticker": sym, "snapshot_date": previous.stem, "latest_data_date": previous_date,
+                    "row_count": previous_count, "sha256": _sha256_bytes(previous_csv),
+                    "path": str(previous),
+                }
+        if snap is None:
+            snap = write_dated_price_snapshot(
+                runs_root=ctx.runs_root, job_id=ctx.job["job_id"], ticker=sym, raw_csv=raw_csv,
+            )
+        snapshot_path = Path(snap["path"])
+        verify_price_snapshot_file(snapshot_path)
+        reader = csv.DictReader(io.StringIO(snapshot_path.read_text(encoding="utf-8")))
+        columns = {name.strip().lower(): name for name in reader.fieldnames or []}
+        ctx.store.score_predictions(
+            sym, {row[columns["date"]].strip(): float(row[columns["close"]]) for row in reader}
         )
         ctx.log(
             f"Verified and promoted dated price snapshot for {sym} "
@@ -434,8 +473,18 @@ def _default_refresh_prices_and_forecast_handler(
             }
         )
 
-    builder = forecast_builder or _default_rebuild_forecast_handler
-    forecast_summary = builder(ctx)
+    if previous_forecast_date and _has_verified_forecast(ctx, forecast_ticker, previous_forecast_date):
+        return {"skipped_no_new_session": True, "latest_data_date": previous_forecast_date}
+
+    forecast_summary = (forecast_builder or _default_rebuild_forecast_handler)(ctx)
+    from zoneinfo import ZoneInfo
+
+    from paisa.experiments.selected_forecast import verify_forecast_pack
+
+    forecast = verify_forecast_pack(ctx.runs_root / "forecasts" / forecast_summary["forecast_id"])
+    generated = datetime.fromisoformat(forecast["generated_at"])
+    if forecast["estimated_next_session_date"] > generated.astimezone(ZoneInfo("Asia/Karachi")).date().isoformat():
+        ctx.store.record_prediction(forecast)
     return {"snapshots": snapshots, "forecast": forecast_summary}
 
 

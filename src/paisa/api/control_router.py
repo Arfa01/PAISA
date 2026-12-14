@@ -117,8 +117,8 @@ class ScheduleUpdateRequest(BaseModel):
     daily_time_pkt: str
     retry_time_pkt: str = "08:00"
     run_prices_and_forecast: bool = True
-    run_news: bool = False
-    monthly_retrain_enabled: bool = False
+    run_news: bool = True
+    quarterly_retrain_enabled: bool = False
 
     @field_validator("daily_time_pkt", "retry_time_pkt")
     @classmethod
@@ -388,7 +388,7 @@ def update_admin_schedule(
         retry_time_pkt=payload.retry_time_pkt,
         run_prices_and_forecast=payload.run_prices_and_forecast,
         run_news=payload.run_news,
-        monthly_retrain_enabled=payload.monthly_retrain_enabled,
+        quarterly_retrain_enabled=payload.quarterly_retrain_enabled,
         updated_by=session["username"],
     )
     store.record_audit(
@@ -400,7 +400,7 @@ def update_admin_schedule(
         detail={
             "enabled": payload.enabled,
             "daily_time_pkt": payload.daily_time_pkt,
-            "monthly_retrain_enabled": payload.monthly_retrain_enabled,
+            "quarterly_retrain_enabled": payload.quarterly_retrain_enabled,
         },
     )
     return {**updated, "disclaimer": ACADEMIC_DISCLAIMER}

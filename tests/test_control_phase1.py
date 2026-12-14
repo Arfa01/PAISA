@@ -233,6 +233,30 @@ def test_write_only_encrypted_secrets_and_redaction(auth_env: dict[str, Any]) ->
         store.get_secret_for_worker("pypsx_api_key")
 
 
+def test_prediction_history_requires_viewer_session_and_reports_matched_rates(auth_env: dict[str, Any]) -> None:
+    client = TestClient(app)
+    url = "/api/v1/prediction-history?ticker=OGDC"
+    assert client.get(url).status_code == 401
+    _login(client, auth_env["username"], auth_env["password"])
+    assert client.get(url).json()["rows"] == []
+
+    store = ControlStore(auth_env["db_path"])
+    forecast = {
+        "ticker": "OGDC", "estimated_next_session_date": "2026-12-15",
+        "forecast_id": "FCT-20261214-163500-OGDC", "generated_at": "2026-12-14T11:35:00Z",
+        "latest_data_date": "2026-12-14", "selected_model": {"variant_id": "M-005"},
+        "prediction": {"predicted_direction": "down", "class_probabilities": {"up": 0.3}},
+    }
+    store.record_prediction(forecast)
+    store.record_prediction({**forecast, "forecast_id": "regenerated"})
+    store.score_predictions("OGDC", {"2026-12-11": 150, "2026-12-14": 151.5, "2026-12-15": 151})
+    response = client.get(url).json()
+    assert response["scored_sessions"] == 1
+    assert response["hit_rate"] == 1
+    assert response["previous_day_hit_rate"] == 0
+    assert [row["forecast_id"] for row in response["rows"]] == [forecast["forecast_id"]]
+
+
 def test_schedule_and_audit_log_persist(auth_env: dict[str, Any]) -> None:
     client = TestClient(app)
     csrf = _login(client, auth_env["username"], auth_env["password"])
@@ -245,7 +269,7 @@ def test_schedule_and_audit_log_persist(auth_env: dict[str, Any]) -> None:
             "retry_time_pkt": "08:00",
             "run_prices_and_forecast": True,
             "run_news": True,
-            "monthly_retrain_enabled": False,
+            "quarterly_retrain_enabled": False,
         },
         headers={CSRF_HEADER_NAME: csrf},
     )

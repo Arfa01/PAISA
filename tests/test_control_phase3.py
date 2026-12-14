@@ -38,12 +38,13 @@ def _utc(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetim
     return datetime(year, month, day, hour, minute, tzinfo=timezone.utc)
 
 
-def test_pkt_scheduler_daily_weekend_retry_news_and_monthly(tmp_path: Path) -> None:
+def test_pkt_scheduler_daily_weekend_retry_news_and_quarterly(tmp_path: Path) -> None:
     store = ControlStore(tmp_path / "control.sqlite3")
     sched = PktScheduler(store)
 
-    # 1) Disabled by default -> no job enqueued
-    assert sched.tick(now_utc=_utc(2026, 12, 14, 12, 0)) is None
+    defaults = store.get_schedule()
+    assert defaults["enabled"] and defaults["run_prices_and_forecast"] and defaults["run_news"]
+    assert not defaults["quarterly_retrain_enabled"]
 
     store.update_schedule(
         enabled=True,
@@ -51,7 +52,7 @@ def test_pkt_scheduler_daily_weekend_retry_news_and_monthly(tmp_path: Path) -> N
         retry_time_pkt="08:00",
         run_prices_and_forecast=True,
         run_news=True,
-        monthly_retrain_enabled=True,
+        quarterly_retrain_enabled=True,
         updated_by="waqas-admin",
     )
 
@@ -90,8 +91,8 @@ def test_pkt_scheduler_daily_weekend_retry_news_and_monthly(tmp_path: Path) -> N
     # Wednesday 2026-12-16 at 08:05 PKT (03:05 UTC) -> NO retry because last job succeeded
     assert sched.tick(now_utc=_utc(2026, 12, 16, 3, 5)) is None
 
-    # 6) First business day of month (Fri 2027-01-01 16:35 PKT = 11:35 UTC):
-    # First daily prices+forecast, then news, then monthly candidate retrain
+    # 6) First business day of quarter (Fri 2027-01-01 16:35 PKT = 11:35 UTC):
+    # First daily prices+forecast, then news, then quarterly candidate retrain
     jan_prices = sched.tick(now_utc=_utc(2027, 1, 1, 11, 35))
     assert jan_prices is not None
     assert jan_prices["job_type"] == JobType.REFRESH_PRICES_AND_FORECAST.value
@@ -105,10 +106,10 @@ def test_pkt_scheduler_daily_weekend_retry_news_and_monthly(tmp_path: Path) -> N
     jan_retrain = sched.tick(now_utc=_utc(2027, 1, 1, 11, 45))
     assert jan_retrain is not None
     assert jan_retrain["job_type"] == JobType.RUN_COMPARISON_AND_SHAP.value
-    assert jan_retrain["trigger_source"] == "scheduled_monthly"
+    assert jan_retrain["trigger_source"] == "scheduled_quarterly"
     store.complete_job(jan_retrain["job_id"], status="succeeded")
 
-    # Idempotent: does not re-trigger monthly retrain in the same month
+    # Idempotent: does not re-trigger quarterly retrain in the same quarter
     assert sched.tick(now_utc=_utc(2027, 1, 1, 12, 0)) is None
 
 
@@ -135,7 +136,29 @@ def test_refresh_prices_and_forecast_handler_end_to_end(tmp_path: Path) -> None:
         return sample_csv
 
     def fake_forecast(_ctx: JobContext) -> dict[str, Any]:
-        return {"forecast_id": "FCT-20261214-163500-OGDC", "latest_data_date": "2026-12-14"}
+        from paisa.experiments.selected_forecast import ARTIFACT_TYPE
+
+        forecast_id = "FCT-20261214-163500-OGDC"
+        pack = runs_root / "forecasts" / forecast_id
+        pack.mkdir(parents=True)
+        payload = {
+            "forecast_id": forecast_id,
+            "ticker": "OGDC",
+            "latest_data_date": "2026-12-14",
+            "estimated_next_session_date": "2026-12-15",
+            "generated_at": "2026-12-14T11:35:00+00:00",
+            "selected_model": {"variant_id": "M-005"},
+            "prediction": {"predicted_direction": "up", "class_probabilities": {"up": 0.7}},
+            "parity_check": {"passed": True},
+        }
+        (pack / "forecast.json").write_text(json.dumps(payload), encoding="utf-8")
+        (pack / "artifact_manifest.json").write_text(json.dumps({
+            "artifact_type": ARTIFACT_TYPE, "status": "PASS", "forecast_id": forecast_id,
+            "inventory": {"files": [
+                {"path": "forecast.json", "sha256": hashlib.sha256((pack / "forecast.json").read_bytes()).hexdigest()},
+            ]},
+        }), encoding="utf-8")
+        return payload
 
     store.enqueue_job(
         job_type=JobType.REFRESH_PRICES_AND_FORECAST.value,
@@ -158,6 +181,39 @@ def test_refresh_prices_and_forecast_handler_end_to_end(tmp_path: Path) -> None:
     assert res["summary"]["snapshots"][0]["latest_data_date"] == "2026-12-14"
     assert res["summary"]["forecast"]["forecast_id"] == "FCT-20261214-163500-OGDC"
     assert (runs_root / "live_prices" / "OGDC" / "2026-12-14.csv").is_file()
+    assert len(store.prediction_history("OGDC")) == 1
+
+    store.enqueue_job(
+        job_type=JobType.REFRESH_PRICES_AND_FORECAST.value,
+        trigger_source="manual", requested_by="waqas-admin", params={"ticker": "OGDC"},
+    )
+    holiday = worker.run_once()
+    assert holiday is not None and holiday["status"] == "succeeded"
+    assert holiday["summary"] == {"skipped_no_new_session": True, "latest_data_date": "2026-12-14"}
+    assert len(list((runs_root / "live_prices" / "OGDC").glob("*.csv"))) == 1
+    assert len(store.prediction_history("OGDC")) == 1
+
+    store.score_predictions("OGDC", {"2026-12-11": 150, "2026-12-14": 151.5, "2026-12-15": 151})
+    row = store.prediction_history("OGDC")[0]
+    assert row["actual_direction"] == "down"
+    assert row["prev_day_direction"] == "up"
+    assert row["predicted_direction"] == "up"
+    store.score_predictions("OGDC", {"2026-12-14": 151.5, "2026-12-15": 153})
+    assert store.prediction_history("OGDC") == [row]
+
+
+def test_legacy_schedule_migrates_without_enabling_retraining(tmp_path: Path) -> None:
+    path = tmp_path / "control.sqlite3"
+    store = ControlStore(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "ALTER TABLE schedule_config RENAME COLUMN quarterly_retrain_enabled TO monthly_retrain_enabled"
+        )
+        conn.execute("UPDATE schedule_config SET enabled=0, run_news=0, monthly_retrain_enabled=1")
+    schedule = ControlStore(path).get_schedule()
+    assert not schedule["enabled"] and not schedule["run_news"]
+    assert not schedule["quarterly_retrain_enabled"]
+    assert store.get_schedule() == schedule
 
 
 def test_refresh_news_handler_verifies_sqlite_integrity_before_swap(
@@ -238,7 +294,7 @@ def test_run_comparison_handler_promotes_as_unpromoted_candidate(tmp_path: Path)
     runs_root = tmp_path / "runs"
 
     def fake_cmp_runner(_ctx: JobContext, staged_cmp_root: Path) -> Path:
-        run_dir = staged_cmp_root / "CMP-20261214-200000-OGDC-monthly"
+        run_dir = staged_cmp_root / "CMP-20261214-200000-OGDC-quarterly"
         run_dir.mkdir(parents=True)
         payload = b'{"selected_model": "M-006"}'
         (run_dir / "summary.json").write_bytes(payload)
@@ -256,7 +312,7 @@ def test_run_comparison_handler_promotes_as_unpromoted_candidate(tmp_path: Path)
 
     store.enqueue_job(
         job_type=JobType.RUN_COMPARISON_AND_SHAP.value,
-        trigger_source="scheduled_monthly",
+        trigger_source="scheduled_quarterly",
         requested_by="scheduler",
     )
     worker = JobWorker(
@@ -271,11 +327,11 @@ def test_run_comparison_handler_promotes_as_unpromoted_candidate(tmp_path: Path)
     )
     res = worker.run_once()
     assert res is not None and res["status"] == "succeeded"
-    assert res["summary"]["candidate_comparison_run_id"] == "CMP-20261214-200000-OGDC-monthly"
+    assert res["summary"]["candidate_comparison_run_id"] == "CMP-20261214-200000-OGDC-quarterly"
     assert res["summary"]["promoted_to_active"] is False
     # Active pointer MUST remain untouched until manual admin promotion!
     assert store.get_active_pointer("active_comparison") is None
-    assert (runs_root / "model_comparisons" / "CMP-20261214-200000-OGDC-monthly").is_dir()
+    assert (runs_root / "model_comparisons" / "CMP-20261214-200000-OGDC-quarterly").is_dir()
 
 
 def test_rebuild_experiment_pack_handler_verifies_before_promote(tmp_path: Path) -> None:

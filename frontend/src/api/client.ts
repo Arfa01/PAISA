@@ -25,6 +25,7 @@ import {
   type AuthSession,
   type LoginResponse,
   type SystemFreshness,
+  predictionHistorySchema,
 } from "./controlSchemas";
 import {
   experimentComparisonListSchema,
@@ -1165,6 +1166,18 @@ export class PaisaApiClient {
     return response;
   }
 
+  async getPredictionHistory(ticker: string, signal?: AbortSignal) {
+    const result = await this.request(
+      `/api/v1/prediction-history?ticker=${encodeURIComponent(ticker)}`,
+      predictionHistorySchema,
+      signal,
+    );
+    if (result.ticker !== ticker.toUpperCase()) {
+      throw new ApiError("The PAISA API returned history for a different ticker.", "malformed");
+    }
+    return result;
+  }
+
   async getSelectedPrediction(
     ticker: string,
     targetDate?: string,
@@ -1332,7 +1345,7 @@ export class PaisaApiClient {
       retry_time_pkt: string;
       run_prices_and_forecast: boolean;
       run_news: boolean;
-      monthly_retrain_enabled: boolean;
+      quarterly_retrain_enabled: boolean;
     },
     csrfToken: string,
     signal?: AbortSignal,

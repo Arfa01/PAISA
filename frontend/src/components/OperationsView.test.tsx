@@ -162,7 +162,7 @@ describe("Task 7 Phase 4: Login gate & OperationsView", () => {
         retry_time_pkt: "08:00",
         run_prices_and_forecast: true,
         run_news: false,
-        monthly_retrain_enabled: false,
+        quarterly_retrain_enabled: false,
         disclaimer: ACADEMIC_DISCLAIMER,
       }),
       getAdminSecretsStatus: vi.fn().mockResolvedValue({

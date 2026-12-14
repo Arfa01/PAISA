@@ -69,12 +69,12 @@ export function OperationsView({
   const [dawnEnabled, setDawnEnabled] = useState(false);
   const [staleDays, setStaleDays] = useState(2);
 
-  const [schedEnabled, setSchedEnabled] = useState(false);
+  const [schedEnabled, setSchedEnabled] = useState(true);
   const [dailyTime, setDailyTime] = useState("16:30");
   const [retryTime, setRetryTime] = useState("08:00");
   const [runPrices, setRunPrices] = useState(true);
-  const [runNews, setRunNews] = useState(false);
-  const [monthlyRetrain, setMonthlyRetrain] = useState(false);
+  const [runNews, setRunNews] = useState(true);
+  const [quarterlyRetrain, setQuarterlyRetrain] = useState(false);
 
   const [secretDrafts, setSecretDrafts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -115,7 +115,7 @@ export function OperationsView({
         setRetryTime(schedResp.retry_time_pkt);
         setRunPrices(schedResp.run_prices_and_forecast);
         setRunNews(schedResp.run_news);
-        setMonthlyRetrain(schedResp.monthly_retrain_enabled);
+        setQuarterlyRetrain(schedResp.quarterly_retrain_enabled);
         setSecretsStatus(secResp);
       } catch (err) {
         if (!signal?.aborted) {
@@ -220,7 +220,7 @@ export function OperationsView({
           retry_time_pkt: retryTime,
           run_prices_and_forecast: runPrices,
           run_news: runNews,
-          monthly_retrain_enabled: monthlyRetrain,
+          quarterly_retrain_enabled: quarterlyRetrain,
         },
         csrfToken,
       );
@@ -565,7 +565,7 @@ export function OperationsView({
           {/* 3. PKT Schedule */}
           <section className="panel" aria-label="PKT schedule settings">
             <p className="eyebrow">Asia/Karachi (PKT) · Mon–Fri</p>
-            <h2>Daily & Monthly Schedule</h2>
+            <h2>Daily & Quarterly Schedule</h2>
             <form
               onSubmit={handleSaveSchedule}
               style={{ display: "grid", gap: "0.85rem", maxWidth: 560 }}
@@ -617,10 +617,10 @@ export function OperationsView({
               <label style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
                 <input
                   type="checkbox"
-                  checked={monthlyRetrain}
-                  onChange={(e) => setMonthlyRetrain(e.target.checked)}
+                  checked={quarterlyRetrain}
+                  onChange={(e) => setQuarterlyRetrain(e.target.checked)}
                 />
-                Monthly (1st business day): Run candidate retrain &amp; SHAP (requires manual promote)
+                Quarterly candidate retrain and SHAP (requires manual promotion)
               </label>
               <div>
                 <button className="button button-primary" type="submit" disabled={busy || !schedule}>

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +45,31 @@ from paisa.experiments.selected_forecast import (
 )
 
 router = APIRouter(prefix="/api/v1", tags=["selected-prediction-v1"])
+
+
+@router.get("/prediction-history")
+def get_prediction_history(ticker: str = "OGDC") -> dict[str, Any]:
+    from paisa.control import get_control_db_path
+    from paisa.control.store import ControlStore
+    from paisa.experiments.sentiment_experiment import ACADEMIC_DISCLAIMER
+
+    symbol = ticker.strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,15}", symbol):
+        raise HTTPException(status_code=422, detail="Invalid ticker.")
+    path = get_control_db_path()
+    rows = ControlStore(path).prediction_history(symbol) if path.is_file() else []
+    paired = [row for row in rows if row["actual_direction"] and row["prev_day_direction"]]
+    count = len(paired)
+    return {
+        "ticker": symbol,
+        "rows": rows,
+        "scored_sessions": count,
+        "hit_rate": sum(row["predicted_direction"] == row["actual_direction"] for row in paired) / count
+        if count else None,
+        "previous_day_hit_rate": sum(row["prev_day_direction"] == row["actual_direction"] for row in paired) / count
+        if count else None,
+        "disclaimer": ACADEMIC_DISCLAIMER,
+    }
 
 _PROBABILITY_MATCH_TOLERANCE = 1e-4
 

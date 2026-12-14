@@ -145,8 +145,12 @@ function makeClient(
   getSelectedPrediction: PaisaApiClient["getSelectedPrediction"],
   getNews: PaisaApiClient["getNews"] = vi.fn().mockResolvedValue(makeNews()),
   getPrediction: PaisaApiClient["getPrediction"] = vi.fn(),
+  getPredictionHistory: PaisaApiClient["getPredictionHistory"] = vi.fn().mockResolvedValue({
+    ticker: "OGDC", rows: [], scored_sessions: 0, hit_rate: null, previous_day_hit_rate: null,
+    disclaimer: ACADEMIC_DISCLAIMER,
+  }),
 ): PaisaApiClient {
-  return { getSelectedPrediction, getPrediction, getNews } as unknown as PaisaApiClient;
+  return { getSelectedPrediction, getPrediction, getNews, getPredictionHistory } as unknown as PaisaApiClient;
 }
 
 describe("PredictView (Task 8 next-session forecast + evaluated past sessions)", () => {
@@ -176,9 +180,26 @@ describe("PredictView (Task 8 next-session forecast + evaluated past sessions)",
     expect(within(evalTable).getByText(/Majority class baseline/i)).toBeInTheDocument();
     expect(within(evalTable).getByText(/Previous direction baseline/i)).toBeInTheDocument();
     expect(screen.getByText(/Expected Gradients \(LSTM\)/)).toBeInTheDocument();
-    expect(screen.getByText(ACADEMIC_DISCLAIMER)).toBeInTheDocument();
+    expect(screen.getAllByText(ACADEMIC_DISCLAIMER).length).toBeGreaterThan(0);
+    expect(await screen.findByText(/Past forecasts are never backfilled/)).toBeInTheDocument();
 
     fetchSpy.mockRestore();
+  });
+
+  it("shows the live forecast alongside the comparable previous-day hit rate", async () => {
+    const history = vi.fn().mockResolvedValue({
+      ticker: "OGDC",
+      rows: [{
+        forecast_id: "FCT-20261214-063332-OGDC", target_session_date: "2026-12-14",
+        model_variant_id: "M-005", probability_up: 0.8, predicted_direction: "up", actual_direction: "up",
+      }],
+      scored_sessions: 1, hit_rate: 1, previous_day_hit_rate: 0,
+      disclaimer: ACADEMIC_DISCLAIMER,
+    });
+    render(<PredictView client={makeClient(vi.fn().mockResolvedValue(makeSelectedPrediction()), undefined, undefined, history)} />);
+    expect(await screen.findByText(/Running hit rate 100\.00%.*Previous-day direction 0\.00%/)).toBeInTheDocument();
+    const table = within(screen.getByRole("region", { name: "Live Prediction History" })).getByRole("table");
+    expect(within(table).getByText("M-005")).toBeInTheDocument();
   });
 
   it("shows a stale-data warning when price data is older than the last trading day", async () => {

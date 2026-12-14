@@ -1,5 +1,6 @@
 import { ApiError, type PaisaApiClient } from "../api/client";
 import type { SelectedPredictionResponse, UnifiedModelVariant } from "../api/types";
+import { consistentDirection, forecastResponseSchema, realPriceProvider } from "../api/schemas";
 import { parsePkrMinorUnits } from "../utils/format";
 
 export const names: Record<UnifiedModelVariant, string> = {
@@ -12,20 +13,28 @@ function check(valid: boolean): asserts valid {
   if (!valid) throw new ApiError("Incompatible evidence", "malformed");
 }
 
-function realSource(label: string) {
-  return !/(sample|fixture|synthetic|mock|fake|(?:^|[^a-z])test(?:$|[^a-z]))/i.test(label);
-}
+// Acquisition modes and providers accepted by paisa.vertical_slice.
+const sources = new Map([
+  ["verified_legacy_psx_cache", ["psx_dps"]],
+  ["live_psx_dps", ["psx_dps"]],
+  ["live_pypsx_api", ["pypsx_api"]],
+  ["cached_real_fallback", realPriceProvider.options],
+]);
 
 export async function market(client: PaisaApiClient, signal: AbortSignal) {
   const list = await client.listRuns(signal);
-  const run = list.rows.filter(r => r.symbol === "OGDC" && r.status === "PASS" && realSource(r.source_mode))
+  const run = list.rows.filter(r => r.symbol === "OGDC" && r.status === "PASS" && sources.has(r.source_mode))
     .sort((a, b) => b.data_date_range.end.localeCompare(a.data_date_range.end) ||
       b.completed_at.localeCompare(a.completed_at))[0];
   if (!run) return null;
   const history = await client.getHistoricalPrices(run.run_id, signal);
+  const provider = history.rows[0]?.source;
+  const rows = history.rows;
   check(history.run_id === run.run_id && history.ticker === run.symbol &&
     history.source_mode === run.source_mode && history.data_date_range.start === run.data_date_range.start &&
-    history.data_date_range.end === run.data_date_range.end && history.rows.every(row => realSource(row.source)));
+    history.data_date_range.end === run.data_date_range.end && rows.every((row, i) =>
+      row.source === provider && sources.get(run.source_mode)?.includes(row.source) &&
+      (!i || rows[i - 1]!.date < row.date)));
   return history.rows.length ? history : null;
 }
 
@@ -33,20 +42,25 @@ export function validateDirection(data: SelectedPredictionResponse) {
   const { prediction: p, selected_model: model } = data;
   check(data.ticker === "OGDC" && data.verification_status === "PASS" &&
     Object.hasOwn(names, model.variant_id) && !!model.registered_model_id &&
-    !!data.comparison_id && realSource(data.data_provider ?? "") &&
+    !!data.comparison_id && realPriceProvider.safeParse(data.data_provider).success &&
     p.target === "next_trading_day_direction" && data.feature_date < data.target_date &&
-    p.predicted_direction === (p.predicted_class ? "up" : "down") &&
-    Math.abs(p.confidence - Math.max(p.class_probabilities.up, p.class_probabilities.down)) <= 0.00001 &&
-    Math.abs(p.class_probabilities.up + p.class_probabilities.down - 1) < 0.00001);
+    consistentDirection(data));
 }
 
 export async function forecast(client: PaisaApiClient, signal: AbortSignal) {
-  const data = await client.getSelectedPrediction("OGDC", undefined, signal);
+  const data = forecastResponseSchema.parse(await client.getSelectedPrediction("OGDC", undefined, signal));
   validateDirection(data);
-  check(data.mode === "forecast" && !!data.forecast_id && data.actual_outcome === null &&
-    data.latest_data_date === data.feature_date && data.estimated_next_session_date === data.target_date &&
-    data.prediction.class_probabilities[data.prediction.predicted_direction] >= 0.5 &&
-    data.parity_check?.passed !== false);
+  const id = data.comparison_id;
+  const [summary, sources] = await Promise.all([
+    client.getUnifiedSummary(id, signal), client.getUnifiedSources(id, signal),
+  ]);
+  const winner = summary.reported_outcomes.validation_selected_model;
+  const model = data.selected_model;
+  const role = model.algorithm === "lstm" ? "lstm" : "baseline_training";
+  check(summary.comparison_id === id && sources.comparison_id === id &&
+    summary.symbol === data.ticker && sources.symbol === data.ticker &&
+    winner.variant_id === model.variant_id && winner.registered_model_id === model.registered_model_id &&
+    sources.sources.find(s => s.role === role)?.run_id === model.training_run_id);
   return data;
 }
 

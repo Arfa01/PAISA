@@ -181,8 +181,8 @@ def _rename_and_customize_pack(
     }
     for variant, reg_id in reg_by_variant.items():
         p_up = probs.get(variant, 0.55)
-        p_down = round(1.0 - p_up, 6)
-        pred_cls = 1 if p_up >= 0.5 else 0
+        p_down = 1.0 - p_up
+        pred_cls = int(p_up > p_down)
         csv_path = pack_dir / "evidence" / "predictions" / variant / "predictions_all_splits.csv"
         buf = io.StringIO()
         writer = csv.writer(buf)
@@ -224,10 +224,21 @@ def _rename_and_customize_pack(
     if old_trn_sha in vsl_text:
         vsl_cert_path.write_text(vsl_text.replace(old_trn_sha, new_trn_sha), encoding="utf-8")
 
+    for name in ("baseline_psx_prices", "lstm_ogdc_prices"):
+        prices = pack_dir / f"evidence/market_data/{name}.csv"
+        prices.write_text("date,ticker,source\n2026-12-11,OGDC,pypsx_api\n", encoding="utf-8")
+    vsl = json.loads(vsl_cert_path.read_text())
+    for entry in vsl["artifact_inventory"]["files"]:
+        if entry["path"] == "input_snapshot/psx_prices.csv":
+            entry["sha256"] = _sha(pack_dir / "evidence/market_data/baseline_psx_prices.csv")
+    _write_json(vsl_cert_path, vsl)
+
     lstm_art_path = pack_dir / "evidence/source_manifests/lstm_artifact_manifest.json"
     lstm_art = json.loads(lstm_art_path.read_text(encoding="utf-8"))
     for entry in lstm_art.get("files", []):
         rel = entry.get("path", "")
+        if rel == "frozen_input/OGDC_prices.csv":
+            entry["sha256"] = _sha(pack_dir / "evidence/market_data/lstm_ogdc_prices.csv")
         if rel.endswith("predictions_all_splits.csv"):
             for m in ("M-005", "M-006"):
                 if m in rel:
@@ -243,6 +254,8 @@ def _rename_and_customize_pack(
         lstm_run_doc["baseline_training_run"]["manifest_sha256"] = new_trn_sha
     for entry in lstm_run_doc.get("artifact_inventory", {}).get("files", []):
         rel = entry.get("path", "")
+        if rel == "frozen_input/OGDC_prices.csv":
+            entry["sha256"] = _sha(pack_dir / "evidence/market_data/lstm_ogdc_prices.csv")
         if rel == "artifact_manifest.json":
             entry["sha256"] = new_lstm_art_sha
         elif rel.endswith("predictions_all_splits.csv"):
@@ -304,7 +317,7 @@ def _make_sealed_forecast_pack(
             "registered_model_id": f"{variant_id}-api-fixture-registered-model",
             "algorithm": algorithm,
             "label": "test model",
-            "training_run_id": "TRN-api-fixture",
+            "training_run_id": "LSTM-api-fixture" if algorithm == "lstm" else "TRN-api-fixture",
             "trained_at": "2026-12-12T07:27:37Z",
             "sequence_length": 20 if algorithm == "lstm" else 1,
         },
@@ -720,3 +733,61 @@ def test_real_lstm_forecast_pack_and_past_session_parity(monkeypatch):
     assert bp["actual_outcome"]["actual_class"] in (0, 1)
     assert bp["local_explanation"] is not None
     assert "Expected Gradients" in bp["local_explanation"]["explainer_method"]
+
+@pytest.mark.parametrize("field,value", [
+    ("registered_model_id", "M-005-other-registration"),
+    ("training_run_id", "LSTM-other-training"),
+    ("training_run_id", None),
+    ("algorithm", "random_forest"),
+    ("variant_id", "M-006"),
+    ("selected_variant_id", "M-006"),
+    ("comparison_manifest_sha256", "b" * 64),
+    ("data_provider", "psx_dps"),
+    ("data_provider", None),
+    ("tolerance", 1.0),
+    ("max_abs_diff", 0.001),
+    ("stored_probability_up", 0.2),
+])
+def test_resealed_forecast_must_match_verified_winner(tmp_path, monkeypatch, field, value):
+    cmp_dir = _rename_and_customize_pack(
+        tmp_path / "comparisons", comparison_id="CMP-20261212-120000-OGDC-lineage"
+    )
+    folder = _make_sealed_forecast_pack(
+        tmp_path / "forecasts", cmp_dir, forecast_id="FCT-20261214-070000-OGDC",
+        variant_id="M-005", algorithm="lstm"
+    )
+    client = _setup_env(tmp_path, monkeypatch)
+    url = "/api/v1/predictions/selected/OGDC"
+    assert client.get(url).status_code == 200
+    path = folder / "forecast.json"
+    doc = json.loads(path.read_text())
+    manifest_path = folder / "artifact_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    if field in doc["selected_model"]:
+        doc["selected_model"][field] = value
+    if field in doc["parity_check"]:
+        doc["parity_check"][field] = value
+    if field in doc:
+        doc[field] = value
+    if field in manifest:
+        manifest[field] = value
+    _write_json(path, doc)
+    manifest["inventory"]["files"][0]["sha256"] = _sha(path)
+    _write_json(manifest_path, manifest)
+    assert client.get(url).status_code == 409
+    assert client.get(url + "?target_date=2026-12-11").status_code == 200
+
+@pytest.mark.parametrize("probability, expected", [(0.5, 0), (0.5000001, 1), (0.4999999, 0)])
+def test_replay_preserves_classifier_tie_policy_before_rounding(tmp_path, monkeypatch, probability, expected):
+    _rename_and_customize_pack(
+        tmp_path / "comparisons", comparison_id="CMP-20261212-120000-OGDC-tie",
+        prob_up_by_variant={"M-005": probability},
+    )
+    client = _setup_env(tmp_path, monkeypatch)
+    response = client.get("/api/v1/predictions/selected/OGDC?target_date=2026-12-11")
+    assert response.status_code == 200
+    prediction = response.json()["prediction"]
+    assert prediction["predicted_class"] == expected
+    probabilities = prediction["class_probabilities"]
+    assert (probabilities["up"] > probabilities["down"]) == bool(expected)
+    assert prediction["confidence"] == max(probabilities.values())

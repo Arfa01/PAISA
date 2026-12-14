@@ -17,7 +17,9 @@ the investor overview. `/research#explanations` opens historical explanations.
    forecast from an expandable evaluated session. Show the feature date, estimated
    session date, selected class score and historical accuracy against simple
    rules. Class 1 means the next close exceeds the feature-day close. Class 0
-   includes an unchanged close. A stale forecast is historical only. The API
+   includes an unchanged close. A stale forecast is historical only.
+   The Karachi date determines whether the estimate has passed. Same-day
+   estimates have unconfirmed session status. The API
    estimates trading dates from weekdays, without a full exchange holiday calendar.
 3. **AI Performance** (`/#performance`) shows six model portfolios and two
    benchmarks on a shared historical evaluation window. Toggle series, then
@@ -43,56 +45,83 @@ artifact files or substitute demonstration data.
 | --- | --- |
 | Overview | `/api/v1/vertical-slices`, then `/api/v1/vertical-slices/{run_id}/stocks/OGDC/prices?limit=5000&offset=0` and remaining pages. Choose the latest end date among passing OGDC runs, then latest completion time. A historical snapshot is never a live quote. |
 | Forecast | `/api/v1/predictions/selected/OGDC` without a date. Only verified forecast mode is shown. The API binds a forecast pack to the comparison manifest and selected variant. The overview price is omitted here because the response does not establish an identical price snapshot. |
-| Local explanation | The forecast's own `local_explanation`. Match both source IDs and the upward probability. Show up to three largest absolute contributions in percentage points using the recorded method. An explanation retry checks identity against the retained forecast. |
+| Local explanation | The forecast's own `local_explanation`. Check all 19 features, signed effects, ranks and top eight against the full list. Reconcile the output with the method-specific tolerance. Show up to three largest absolute contributions in percentage points using the recorded method. An explanation retry checks identity against the retained forecast. |
 | Replay | Same prediction endpoint with `?target_date=YYYY-MM-DD` from the shared holdout. Require evaluated mode, selected model, comparison, dates and outcome to agree. Historical XAI stores a signed reconstruction residual. The dated validator checks its sign, magnitude and reconstructed probability. Forecast errors remain nonnegative. |
 | Performance | `/api/v1/unified-comparisons` and `/api/v1/unified-comparisons/{comparison_id}`. Use the configured default or highest discovered ID. The typed comparison loader reads `sources`, `summary`, `prediction-metrics`, `validation-metrics`, `portfolio-metrics`, `prediction-rankings`, `portfolio-rankings`, `common-date-contract` and `confusion-matrices` under that ID. Cross-check each `experiments/{experiment_id}` configuration before comparing portfolios. Paginate `equity-curves` and verify all eight series against the dates, identities and initial and final balances. |
-| News | `/news/OGDC?limit=5` reads the local news database. Only linked articles and HTTP(S) article links are shown. |
+| News | `/news/OGDC?limit=5` reads the local news database. Only linked articles and HTTP(S) article links are shown. A missing `published_at` remains unknown. `available_at` records availability separately. |
 
 The overview and chart share one price request. The forecast and explanation
 share a response. Performance and replay share one verified comparison. Curves
 load separately. Missing packs, empty responses, timeouts and validation failures
 leave unrelated sections usable. Retry the affected section after correcting
-configuration. A malformed envelope can invalidate all fields in that response.
+configuration. An invalid forecast explanation is withheld independently.
 The app never substitutes a replay for a forecast or splices results from different
 comparison packs.
 
 ## Local startup
 
-Use the existing Python environment described in [RUN_FROM_GITHUB.md](../RUN_FROM_GITHUB.md).
-From the repository root, run the following in terminal A. Use verified, extracted
-directories under each root. Preserve existing immutable run directories.
+From the repository root, activate the existing environment. In terminal A set
+the roots once, select **one** profile below, then start the API. Restore only
+verified run directories alongside existing runs. Never edit a manifest or reuse
+an ID for another pack.
 
 ```bash
 source .venv/bin/activate
 export PAISA_VERTICAL_SLICE_ROOT=artifacts/vertical_slice
 export PAISA_MODEL_TRAINING_ROOT=artifacts/model_training
 export PAISA_UNIFIED_COMPARISON_ROOT=artifacts/model_comparisons
+export PAISA_FORECAST_ROOT=artifacts/forecasts
 export PAISA_EXPLAINABILITY_ROOT=artifacts/explainability
 export PAISA_EXPERIMENT_COMPARISONS_ROOT=artifacts/experiment_comparisons
-export PAISA_FORECAST_ROOT=artifacts/forecasts
 export PAISA_NEWS_DB=data/news/paisa_news.sqlite3
-unset PAISA_DEFAULT_VERTICAL_SLICE_RUN_ID PAISA_DEFAULT_UNIFIED_COMPARISON_RUN_ID
-unset PAISA_DEFAULT_EXPLAINABILITY_RUN_ID PAISA_DEFAULT_EXPERIMENT_COMPARISON_RUN_ID
-PYTHONPATH=src python -m uvicorn paisa.api.main:app --host 127.0.0.1 --port 8000
+export PAISA_DEFAULT_EXPLAINABILITY_RUN_ID=XAI-20261213-074943-OGDC-tree-v1
+export PAISA_DEFAULT_EXPERIMENT_COMPARISON_RUN_ID=EXP-20261213-174839-psx-sentiment-v1
 ```
 
-The unset commands remove stale shell overrides. If multiple packs exist,
-explicitly export the intended verified IDs **after** the unset commands and
-**before** starting the API. Check them against the inventories below. For the
-October-only demonstration these two optional overrides are known locally.
+### October partial demo
 
 ```bash
 export PAISA_DEFAULT_VERTICAL_SLICE_RUN_ID=VSL-20261020-OGDC-main-02
 export PAISA_DEFAULT_UNIFIED_COMPARISON_RUN_ID=CMP-20261024-OGDC-price-only-02
 ```
 
-The vertical-slice default applies to API default-run requests. Research starts
-with the first listed run and lets you choose another. Check the selection
-independently of the investor's latest price series. The comparison default affects forecast resolution.
-The explanation default should identify a verified tree pack with its matching
-LSTM companion. Experiment comparisons use their own verified pack. If
-`PAISA_NEWS_DB` is unset, the API uses `news/paisa_news.sqlite3` under
-`PAISA_DATA_DIR` (default `data`).
+Show the October price series, six portfolios, benchmarks, historical replay
+and linked news. The restored December tree and LSTM explanations and experiments
+are separate research evidence. Show their run IDs. They do not explain October
+results. The December forecast cannot be served with this comparison. HTTP 409
+is expected. The complete acceptance check below must fail for this profile.
+
+### December demo after transfer
+
+Only use this profile after the matching vertical slice, training and comparison
+runs have been restored. Check the comparison's copied training and LSTM
+manifest identities against `TRN-20261211-114017-543827-nogit` and
+`LSTM-20261212-122616-OGDC-pypsx`. Keep the original LSTM run under
+`artifacts/lstm_experiments` for lineage verification. Serving an existing
+pack uses its copied evidence and requires no training or weight loading.
+
+```bash
+export PAISA_DEFAULT_VERTICAL_SLICE_RUN_ID=VSL-20261211-114015-009596-nogit
+export PAISA_DEFAULT_UNIFIED_COMPARISON_RUN_ID=CMP-20261212-123934-OGDC-pypsx
+```
+
+### Start the API and frontend
+
+```bash
+PYTHONPATH=src python -m uvicorn paisa.api.main:app --host 127.0.0.1 --port 8000
+```
+
+The default leaderboard and `/api/v1/unified-comparisons/default` need their
+explicit run IDs. The latter returns HTTP 409 without one. List endpoints
+discover packs independently. The selected prediction resolver tries the
+configured comparison first and can discover other IDs. Confirm the returned
+ID. There is no forecast default environment variable. The API checks the
+matching forecast against the comparison digest, validation winner, registered
+model, training lineage and price provider. It selects a companion LSTM
+explanation by comparison and dates. Research starts with the first listed
+vertical slice. The investor chart independently selects the latest eligible
+series. The news database defaults to `news/paisa_news.sqlite3` under
+`PAISA_DATA_DIR` (default `data`) when `PAISA_NEWS_DB` is absent.
 
 In terminal B, from the repository root, use the supported Node version.
 
@@ -118,62 +147,113 @@ Repeat the route checks on port 4173.
 
 ## Real-data acceptance after transfer
 
-Restart terminal A with the restored roots and matching defaults. Use terminal C
-from the repository root. These checks only read local API responses. Each
-failed request identifies an unavailable dependency. Inspect the run IDs before
-accepting a demonstration as current.
+In a separate terminal at the repository root, use the command below. It checks
+the specific December transfer. It reports every section and exits nonzero if
+any required check fails. A valid archived forecast can pass these checks
+even after its estimated date. It must then be presented as historical evidence.
 
 ```bash
 source .venv/bin/activate
 python - <<'PY'
+import hashlib
 import json
-from urllib.error import HTTPError
+import os
+from pathlib import Path
 from urllib.request import urlopen
 
-def get(path):
-    print("Checking", path)
-    try:
-        with urlopen("http://127.0.0.1:8000" + path, timeout=90) as response:
-            return json.load(response)
-    except HTTPError as error:
-        raise SystemExit(f"Unavailable: {path} (HTTP {error.code})") from None
+base = os.getenv("PAISA_CHECK_API", "http://127.0.0.1:8000")
+cmp_id = "CMP-20261212-123934-OGDC-pypsx"
+vsl = "VSL-20261211-114015-009596-nogit"
+training = "TRN-20261211-114017-543827-nogit"
+lstm = "LSTM-20261212-122616-OGDC-pypsx"
+model = "M-005-1cdb87e5fab7a2d7-63b54228-75a24503-9c36-45ad-b51b-487533a1be18"
+digest = "da12145cc9842976e5a1b8893094cca75354b5937434b93b9745819e23effc5a"
+failed = []
 
-v1 = "/api/v1/"
-runs = get(v1 + "vertical-slices")["rows"]
-prices = max((r for r in runs if r["status"] == "PASS" and r["symbol"] == "OGDC"),
-             key=lambda r: (r["data_date_range"]["end"], r["completed_at"]))
-print(prices["run_id"], prices["source_mode"])
-page = get(v1 + "vertical-slices/" + prices["run_id"] + "/stocks/OGDC/prices?limit=5000&offset=0")
-assert page["rows"] and page["run_id"] == prices["run_id"]
-print(page["data_date_range"], page["total"])
-inventory = get(v1 + "unified-comparisons")
-print([r["comparison_id"] for r in inventory["rows"]])
-print(get(v1 + "explanations")["default_run_id"])
-print(get(v1 + "experiment-comparisons")["default_run_id"])
-print(get("/news/OGDC?limit=5")["sentiment_counts"])
-p = get(v1 + "predictions/selected/OGDC")
-assert p["verification_status"] == "PASS" and p["mode"] == "forecast"
-assert p["actual_outcome"] is None and p["parity_check"]["passed"]
-assert p["latest_data_date"] == p["feature_date"] < p["target_date"] == p["estimated_next_session_date"]
-print(p["forecast_id"], p["comparison_id"], p["feature_date"], p["target_date"], p["staleness"])
-local = p["local_explanation"]
-assert local["source_pack_run_id"] == local["explanation_run_id"] == p["forecast_id"]
-assert abs(local["probability_up"] - p["prediction"]["class_probabilities"]["up"]) <= 1e-4
-print(local["explainer_method"], local["top_contributions"][:3])
-base = v1 + "unified-comparisons/" + p["comparison_id"]
-summary = get(base + "/summary")
-pick = summary["reported_outcomes"]["validation_selected_model"]
-assert all(pick[k] == p["selected_model"][k] for k in ("variant_id", "registered_model_id"))
-metrics = get(base + "/portfolio-metrics")
-assert len(metrics["models"]) == 6 and len(metrics["benchmarks"]) == 2
-day = summary["holdout_context"]["target_end"]
-past = get(v1 + "predictions/selected/OGDC?target_date=" + day)
-assert past["mode"] == "evaluated_past_session" and past["actual_outcome"] is not None
-assert past["comparison_id"] == p["comparison_id"] and past["target_date"] == day
-xai = get(v1 + "explanations/default")
-assert xai["integrity_status"] == "PASS" and len(xai["models"]) == 6
-assert xai["sources"]["unified_comparison"] == p["comparison_id"]
-assert get(v1 + "experiment-comparisons/default")["verification_status"] == "PASS"
+def get(path):
+    with urlopen(base + path, timeout=90) as response:
+        return json.load(response)
+
+def check(name, test):
+    try:
+        if not test():
+            raise ValueError("missing or mismatched evidence")
+        print("PASS", name)
+    except Exception as error:
+        print("FAIL", name, error)
+        failed.append(name)
+
+def prices():
+    data = get(f"/api/v1/vertical-slices/{vsl}/stocks/OGDC/prices?limit=5000&offset=0")
+    print(data["data_date_range"], data["total"], data["source_mode"])
+    return (data["run_id"] == vsl and data["rows"] and
+            all(r["source"] == "pypsx_api" for r in data["rows"]))
+
+def sources():
+    data = get(f"/api/v1/unified-comparisons/{cmp_id}/sources")
+    return {s["role"]: s["run_id"] for s in data["sources"]} == {
+        "baseline_vertical_slice": vsl, "baseline_training": training, "lstm": lstm}
+
+def performance():
+    data = get(f"/api/v1/unified-comparisons/{cmp_id}/portfolio-metrics")
+    return len(data["models"]) == 6 and len(data["benchmarks"]) == 2
+
+def forecast():
+    p = get("/api/v1/predictions/selected/OGDC")
+    print(p["comparison_id"], p["forecast_id"], p["feature_date"], p["target_date"], p["staleness"])
+    selected = p["selected_model"]
+    parity = p["parity_check"]
+    local = p["local_explanation"]
+    residual = local["expected_value"] + sum(c["shap_value"] for c in local["contributions"]) - local["probability_up"]
+    return (p["verification_status"] == "PASS" and p["mode"] == "forecast"
+            and p["comparison_id"] == cmp_id and p["forecast_id"] == "FCT-20261214-063332-OGDC"
+            and p["actual_outcome"] is None and p["data_provider"] == "pypsx_api"
+            and selected["variant_id"] == "M-005" and selected["registered_model_id"] == model
+            and selected["training_run_id"] == lstm
+            and p["feature_date"] == p["latest_data_date"] == "2026-12-11"
+            and p["target_date"] == p["estimated_next_session_date"] == "2026-12-14"
+            and parity["passed"] is True and 0 <= parity["max_abs_diff"] <= parity["tolerance"] <= 1e-5
+            and parity["tolerance"] > 0 and local["explainer_method"] == "Expected Gradients (LSTM)"
+            and local["source_pack_run_id"] == local["explanation_run_id"] == p["forecast_id"]
+            and abs(local["probability_up"] - p["prediction"]["class_probabilities"]["up"]) <= 5.01e-7
+            and abs(abs(residual) - local["additivity_error"]) <= 1e-9 and abs(residual) <= 5e-4)
+
+def replay():
+    day = "2026-12-11"
+    p = get("/api/v1/predictions/selected/OGDC?target_date=" + day)
+    return (p["mode"] == "evaluated_past_session" and p["comparison_id"] == cmp_id
+            and p["actual_outcome"] is not None and p["target_date"] == day)
+
+def explanations():
+    data = get("/api/v1/explanations/default")
+    print(data["run_id"], data.get("companion_lstm_run_id"))
+    return (data["integrity_status"] == "PASS" and len(data["models"]) == 6
+            and data["run_id"] == "XAI-20261213-074943-OGDC-tree-v1"
+            and data["companion_lstm_run_id"] == "XAI-20261213-103505-OGDC-lstm-v1"
+            and data["sources"]["unified_comparison"] == cmp_id)
+
+def experiments():
+    data = get("/api/v1/experiment-comparisons/default")
+    return data["verification_status"] == "PASS" and data["run_id"] == "EXP-20261213-174839-psx-sentiment-v1"
+
+def news():
+    data = get("/news/OGDC?limit=5")
+    print(data["sentiment_counts"])
+    return data["linked_count"] > 0 and all("available_at" in a for a in data["articles"])
+
+root = Path(os.getenv("PAISA_UNIFIED_COMPARISON_ROOT", "artifacts/model_comparisons"))
+check("comparison manifest", lambda: hashlib.sha256((root / cmp_id / "manifest.json").read_bytes()).hexdigest() == digest)
+check("vertical slice", lambda: get("/api/v1/leaderboard")["run_id"] == vsl)
+check("prices", prices)
+check("comparison default", lambda: get("/api/v1/unified-comparisons/default")["comparison_id"] == cmp_id)
+check("sources", sources)
+check("performance", performance)
+check("forecast", forecast)
+check("replay", replay)
+check("explanations", explanations)
+check("experiments", experiments)
+check("news", news)
+raise SystemExit(1 if failed else 0)
 PY
 ```
 
@@ -193,9 +273,3 @@ PY
 - [ ] Confirm research prediction, six-model explanation ranks, experiments
   and original research navigation. Reload both routes at desktop and mobile
   widths. Check the console, absence of repeated requests and retry behavior.
-
-The October-only checkout has historical prices, comparison, replay and news.
-It lacks a matching next-session forecast, companion LSTM explanations and
-experiment-comparison pack. The tree-only research response lacks M-005 and
-M-006 ranks. Unlabelled articles do not verify a sentiment distribution.
-Fixture tests cover those UI states separately and cannot certify a restored pack.

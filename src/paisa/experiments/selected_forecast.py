@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -688,6 +689,9 @@ def build_selected_model_forecast_pack(
         expected_comparison_id=cmp_id,
         expected_comparison_manifest_sha256=cmp_manifest_sha,
         expected_variant_id=variant_id,
+        expected_registered_model_id=registered_model_id,
+        expected_training_run_id=training_run_id,
+        expected_algorithm=algorithm,
     )
     return verified
 
@@ -698,6 +702,10 @@ def verify_forecast_pack(
     expected_comparison_id: str | None = None,
     expected_comparison_manifest_sha256: str | None = None,
     expected_variant_id: str | None = None,
+    expected_registered_model_id: str | None = None,
+    expected_training_run_id: str | None = None,
+    expected_algorithm: str | None = None,
+    expected_provider: str | None = None,
 ) -> dict[str, Any]:
     """Pure-Python SHA-256 verification of a forecast pack (zero TensorFlow)."""
 
@@ -716,8 +724,9 @@ def verify_forecast_pack(
         raise ValueError("Forecast pack directory name disagrees with forecast_id")
 
     files = manifest.get("inventory", {}).get("files", [])
-    if not isinstance(files, list) or not files:
-        raise ValueError("Forecast pack inventory is empty")
+    if (not isinstance(files, list) or len(files) != 1
+            or not isinstance(files[0], dict) or files[0].get("path") != "forecast.json"):
+        raise ValueError("Expected exactly one inventoried forecast.json")
     for entry in files:
         rel = str(entry.get("path", ""))
         target = pack_dir / rel
@@ -742,8 +751,22 @@ def verify_forecast_pack(
         )
 
     parity = forecast.get("parity_check") or {}
-    if parity.get("passed") is not True:
+    if not isinstance(parity, dict) or parity.get("passed") is not True:
         raise ValueError("Forecast pack parity_check did not pass")
+
+    diff = parity.get("max_abs_diff")
+    tolerance = parity.get("tolerance")
+    reproduced = parity.get("reproduced_probability_up")
+    stored = parity.get("stored_probability_up")
+    if (
+        any(type(v) not in (float, int) or not math.isfinite(v)
+            for v in (diff, tolerance, reproduced, stored))
+        or not 0 <= diff <= tolerance <= PARITY_TOLERANCE or tolerance <= 0
+        or not 0 <= reproduced <= 1 or not 0 <= stored <= 1
+        # The two probabilities are independently rounded to eight decimals.
+        or abs(abs(reproduced - stored) - diff) > 1.0001e-8
+    ):
+        raise ValueError("Forecast parity evidence is inconsistent")
 
     if expected_comparison_id and forecast.get("comparison_id") != expected_comparison_id:
         raise ValueError("Forecast pack is bound to a different unified comparison pack")
@@ -752,7 +775,21 @@ def verify_forecast_pack(
         and forecast.get("comparison_manifest_sha256") != expected_comparison_manifest_sha256
     ):
         raise ValueError("Forecast pack comparison manifest SHA-256 does not match")
-    selected_variant = (forecast.get("selected_model") or {}).get("variant_id")
+    model = forecast.get("selected_model")
+    if not isinstance(model, dict) or forecast.get("ticker") != manifest.get("ticker"):
+        raise ValueError("Forecast model or ticker is inconsistent")
+    selected_variant = model.get("variant_id")
+    if selected_variant != manifest.get("selected_variant_id"):
+        raise ValueError("Forecast selected variant disagrees with manifest")
+    for key, expected in (
+        ("registered_model_id", expected_registered_model_id),
+        ("training_run_id", expected_training_run_id),
+        ("algorithm", expected_algorithm),
+    ):
+        if not model.get(key) or (expected is not None and model[key] != expected):
+            raise ValueError(f"Forecast model {key} is missing or inconsistent")
+    if expected_provider is not None and forecast.get("data_provider") != expected_provider:
+        raise ValueError("Forecast and comparison providers disagree")
     if expected_variant_id and selected_variant != expected_variant_id:
         raise ValueError(
             f"Forecast pack variant '{selected_variant}' disagrees with selected model '{expected_variant_id}'"

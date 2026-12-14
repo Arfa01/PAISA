@@ -35,7 +35,8 @@ function Metrics({ row, pack }: { row: UnifiedModelPortfolioMetric | UnifiedBenc
     <th scope="row">{"variant_id" in row ? <>{names[row.variant_id]}<small>{row.variant_id}
       {row.variant_id === pack.summary.reported_outcomes.validation_selected_model.variant_id && " · Validation pick"}</small></>
       : row.benchmark_id === "cash-only" ? "Cash only" : "Controlled buy-and-hold"}</th>
-    <td data-label="Accuracy">{prediction ? formatPercent(prediction.accuracy) : "—"}</td>
+    <td data-label="Accuracy">{prediction ? formatPercent(prediction.accuracy) : "N/A"}</td>
+    <td data-label="Balanced accuracy">{formatPercent(prediction?.balanced_accuracy)}</td>
     <td data-label="Return" className={row.total_return < 0 ? "loss" : row.total_return > 0 ? "gain" : ""}>
       {row.total_return > 0 ? "+" : ""}{formatPercent(row.total_return)}</td>
     <td data-label="Net gain / loss" className={net < 0 ? "loss" : net > 0 ? "gain" : ""}>{formatPkrMinorUnits(net)}</td>
@@ -63,10 +64,11 @@ export function Performance({ comparison, curves }: { comparison: Resource<Compa
         <div><small>Smallest model drawdown</small>{names[outcomes.lowest_drawdown_model_portfolio.variant_id]}</div>
       </div>
       <table aria-label="OGDC model and benchmark results">
-        <thead><tr><th>Model or benchmark</th><th>Accuracy</th><th>Return</th><th>Net gain / loss</th><th>Max drawdown</th><th>Final value</th></tr></thead>
+        <thead><tr><th>Model or benchmark</th><th>Accuracy</th><th>Balanced accuracy</th><th>Return</th><th>Net gain / loss</th><th>Max drawdown</th><th>Final value</th></tr></thead>
         <tbody>{portfolioMetrics.models.map(row => <Metrics key={row.variant_id} row={row} pack={pack} />)}</tbody>
         <tbody>{portfolioMetrics.benchmarks.map(row => <Metrics key={row.benchmark_id} row={row} pack={pack} />)}</tbody>
       </table>
+      <p>Balanced accuracy gives equal weight to higher closes and flat or lower closes, even when one outcome is more common.</p>
       <p>Simple rules for comparison · Most common direction {formatPercent(predictionMetrics.reference_baselines.find(b => b.competitor_id === "majority-class-baseline")?.accuracy)} · Repeat previous direction {formatPercent(predictionMetrics.reference_baselines.find(b => b.competitor_id === "previous-direction-baseline")?.accuracy)}</p>
       <p>One previously studied period cannot establish a dependable edge. Past simulated returns do not predict future returns.</p>
       <details><summary>How to read these results</summary>

@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import type { PaisaApiClient } from "../api/client";
 import type { SelectedPredictionResponse } from "../api/types";
 import { formatDate, formatInteger, formatPercent, humanize } from "../utils/format";
+import { useForecastStatus } from "../utils/forecastTime";
 import { forecast, names } from "./data";
 import { useResource } from "./useResource";
 import { State, type Resource } from "./resource";
@@ -36,14 +37,12 @@ function Explanation({ result, client }: Props & { client: PaisaApiClient }) {
     const next = await forecast(client, signal);
     return next.forecast_id === data?.forecast_id && next.comparison_id === data.comparison_id &&
       next.selected_model.registered_model_id === data.selected_model.registered_model_id &&
+      next.prediction.class_probabilities.up === data.prediction.class_probabilities.up &&
       next.feature_date === data.feature_date && next.target_date === data.target_date &&
       next.selected_model.variant_id === data.selected_model.variant_id ? next.local_explanation : null;
   }, [client, data]), requested && !!data);
   const local = requested ? refresh.data : data?.local_explanation;
-  const valid = data && local && local.source_pack_run_id === data.forecast_id &&
-    local.explanation_run_id === data.forecast_id && local.explainer_method.trim() &&
-    Math.abs(local.probability_up - data.prediction.class_probabilities.up) <= 0.0001;
-  const rows = valid ? [...local.top_contributions].sort((a,b) => Math.abs(b.shap_value) - Math.abs(a.shap_value)).slice(0,3) : [];
+  const rows = local?.top_contributions.slice(0, 3) ?? [];
   return <section className="iv-card">
     <h2>What shaped this forecast?</h2>
     {rows.length ? <>
@@ -87,19 +86,20 @@ export function Prediction({ result, brief = false, client }: Props & { brief?: 
   const up = data?.prediction.predicted_class === 1;
   const stale = data?.staleness?.is_data_stale;
   const lag = data?.staleness?.data_age_trading_days;
+  const timing = useForecastStatus(data);
   const generated = Date.parse(data?.generated_at ?? "");
   return <>
     <section className="iv-card iv-prediction">
-      <h2><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M10 1Q11 10 20 11Q11 12 10 22Q9 12 0 11Q9 10 10 1M20 0Q20 4 24 5Q20 5 20 9Q19 5 15 5Q19 4 20 0"/></svg> Next-session forecast</h2>
+      <h2><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M10 1Q11 10 20 11Q11 12 10 22Q9 12 0 11Q9 10 10 1M20 0Q20 4 24 5Q20 5 20 9Q19 5 15 5Q19 4 20 0"/></svg> {timing ?? "Next-session forecast"}</h2>
       {data ? <>
         <p className="iv-kicker">{names[data.selected_model.variant_id as keyof typeof names]} · Selected on validation data</p>
         <h3>OGDC · {up ? "Higher close" : "Flat or lower close"}</h3>
         <p>{formatPercent(up ? data.prediction.class_probabilities.up : data.prediction.class_probabilities.down)} model probability · {formatDate(data.target_date)} (estimated)</p>
         <small>Data through {formatDate(data.feature_date)} · {data.staleness
-          ? (stale ? "Out of date" : "Current at API check") : "Freshness unavailable"}</small>
+          ? (stale ? "Out of date" : "No weekday lag at API check") : "Freshness unavailable"}</small>
         {stale && <p className="iv-warning">Stale forecast · {lag} trading {lag === 1 ? "day" : "days"} behind. Treat as historical only.</p>}
         {!brief && <>
-          <p>The model {stale ? "predicted that OGDC would" : "predicts that OGDC will"} close {up ? "above" : "at or below"} its {formatDate(data.feature_date)} close in the next trading session.</p>
+          <p>The model predicted that OGDC would close {up ? "above" : "at or below"} its {formatDate(data.feature_date)} close in the following session. The estimate counts weekdays and may miss exchange holidays.</p>
           <p>The model score may be uncalibrated. It does not measure historical accuracy, guarantee success or imply a return.</p>
           <small>Generated {Number.isFinite(generated) ? new Date(generated).toLocaleString("en-GB", {timeZone:"Asia/Karachi"}) + " PKT" : "time unavailable"} · {humanize(data.data_provider)}</small>
         </>}

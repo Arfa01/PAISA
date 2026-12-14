@@ -22,7 +22,8 @@ export function News({ articles, brief = false }: { articles: Resource<NewsArtic
         </> : <div className="iv-state">Sentiment summary unavailable. Fewer than two articles scored.<button onClick={articles.retry}>Retry</button></div>}
       </>}
       {items.slice(0, brief ? 2 : 5).map(a => <article key={a.article_id}>
-        <div><small>{a.source_name} · {a.published_at ? formatDate(a.published_at) : "Date unavailable"}</small>
+        <div><small>{a.source_name} · {a.published_at ? "Published " + formatDate(a.published_at) :
+            "Publication date unavailable" + (a.available_at ? " · Available " + formatDate(a.available_at) : "")}</small>
           <h3>{a.url && /^https?:\/\//i.test(a.url)
             ? <a href={a.url} target="_blank" rel="noopener noreferrer">{a.title} ↗</a> : a.title}</h3></div>
         {!brief && (a.sentiment ? <span className={a.sentiment.label}>{humanize(a.sentiment.label)}</span> : <small>Sentiment unavailable</small>)}

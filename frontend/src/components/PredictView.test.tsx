@@ -6,9 +6,11 @@ import { ApiError, type PaisaApiClient } from "../api/client";
 import {
   ACADEMIC_DISCLAIMER,
   newsSchema,
+  forecastResponseSchema,
   selectedPredictionSchema,
 } from "../api/schemas";
 import type { NewsResponse, SelectedPredictionResponse } from "../api/types";
+import { contributions } from "../test/selectedEvidence";
 import { PredictView } from "./PredictView";
 
 function makeSelectedPrediction(
@@ -34,7 +36,7 @@ function makeSelectedPrediction(
     parity_check: {
       feature_date: "2026-12-10",
       target_date: "2026-12-11",
-      reproduced_probability_up: 0.53604,
+      reproduced_probability_up: 0.53604006,
       stored_probability_up: 0.53604,
       max_abs_diff: 5.96e-8,
       tolerance: 1e-5,
@@ -108,17 +110,11 @@ function makeSelectedPrediction(
       explanation_run_id: "FCT-20261214-063332-OGDC",
       source_pack_run_id: "FCT-20261214-063332-OGDC",
       explainer_method: "Expected Gradients (LSTM)",
-      expected_value: 0.4808,
+      expected_value: 0.636738,
       probability_up: 0.536676,
       additivity_error: 0.000062,
-      top_contributions: [
-        { feature_name: "close_lag_10", feature_value: 310.35, shap_value: -0.2412, rank: 1 },
-        { feature_name: "ma_5", feature_value: 296.62, shap_value: 0.1909, rank: 2 },
-      ],
-      contributions: [
-        { feature_name: "close_lag_10", feature_value: 310.35, shap_value: -0.2412, rank: 1 },
-        { feature_name: "ma_5", feature_value: 296.62, shap_value: 0.1909, rank: 2 },
-      ],
+      top_contributions: contributions().slice(0, 8),
+      contributions: contributions(),
       interpretation_policy: "Attributions describe model behaviour.",
     },
     explanation_unavailable_reason: null,
@@ -181,6 +177,16 @@ describe("PredictView (Task 8 next-session forecast + evaluated past sessions)",
     fetchSpy.mockRestore();
   });
 
+  it("keeps a dated forecast visible without an unverified explanation", async () => {
+    const data = makeSelectedPrediction();
+    data.local_explanation!.top_contributions[0]!.shap_value = 100;
+    const response = forecastResponseSchema.parse(data);
+    render(<PredictView client={makeClient(vi.fn().mockResolvedValue(response))} />);
+    expect(await screen.findByTestId("predicted-direction")).toHaveTextContent("Up");
+    expect(screen.getByText(/contributions could not be verified/)).toBeVisible();
+    expect(screen.queryByRole("table", { name: "Top local feature contributions" })).toBeNull();
+  });
+
   it("shows a stale-data warning when price data is older than the last trading day", async () => {
     const getSelectedPrediction = vi.fn().mockResolvedValue(
       makeSelectedPrediction({
@@ -233,7 +239,7 @@ describe("PredictView (Task 8 next-session forecast + evaluated past sessions)",
       "2026-12-11",
       expect.any(AbortSignal),
     );
-    expect(await screen.findByTestId("actual-outcome-card")).toHaveTextContent(/Down.*Incorrect/);
+    expect(await screen.findByTestId("actual-outcome-card")).toHaveTextContent(/Flat or lower.*Incorrect/);
     expect(getPrediction).not.toHaveBeenCalled();
   });
 

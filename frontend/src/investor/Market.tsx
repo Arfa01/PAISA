@@ -67,13 +67,14 @@ export function MarketChart({ prices }: Props) {
 
 export function Session({ prices }: Props) {
   const row = prices.data?.rows.at(-1);
+  const previous = prices.data?.rows.at(-2);
   const price = (v?: string | null) => v ? "PKR " + formatNumber(Number(v)) : "Unavailable";
   return <section className="iv-card">
     <h2>Session summary</h2>
     {row ? <>
       <small>{formatDate(row.date)}</small>
       <dl>
-        <div><dt>Previous close</dt><dd>{price(prices.data?.rows.at(-2)?.close)}</dd></div>
+        <div><dt>Previous close</dt><dd>{price(previous?.source === row.source ? previous.close : null)}</dd></div>
         <div><dt>Open</dt><dd>{price(row.open)}</dd></div>
         <div><dt>High</dt><dd>{price(row.high)}</dd></div>
         <div><dt>Low</dt><dd>{price(row.low)}</dd></div>

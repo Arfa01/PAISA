@@ -41,7 +41,7 @@ linked AS (
 )
 SELECT a.article_id, a.title, a.source_name,
        COALESCE(a.canonical_url, a.source_url) AS url,
-       COALESCE(a.published_at, a.available_at) AS published_at,
+       a.published_at, a.available_at,
        CASE WHEN l.article_id IS NULL THEN 0 ELSE 1 END AS linked,
        s.predicted_label, s.predicted_probability,
        s.negative_probability, s.neutral_probability, s.positive_probability
@@ -49,7 +49,7 @@ FROM normalized_articles a
 LEFT JOIN linked l ON l.article_id = a.article_id
 LEFT JOIN latest_sentiment s ON s.article_id = a.article_id AND s.rn = 1
 WHERE a.duplicate_of IS NULL AND a.title IS NOT NULL AND a.title <> ''
-ORDER BY linked DESC, published_at DESC
+ORDER BY linked DESC, COALESCE(a.published_at, a.available_at) DESC
 LIMIT ?
 """
 
@@ -88,7 +88,7 @@ def recent_news(ticker: str, limit: int = Query(default=20, ge=1, le=100)) -> di
     articles = []
     counts = {"negative": 0, "neutral": 0, "positive": 0, "unscored": 0}
     for row in rows:
-        (article_id, title, source, url, published_at, linked, label, prob, neg, neu, pos) = row
+        (article_id, title, source, url, published_at, available_at, linked, label, prob, neg, neu, pos) = row
         sentiment = None
         if label in ("negative", "neutral", "positive"):
             counts[label] += 1
@@ -108,6 +108,7 @@ def recent_news(ticker: str, limit: int = Query(default=20, ge=1, le=100)) -> di
                 "source_name": str(source),
                 "url": _web_url(url),
                 "published_at": published_at,
+                "available_at": available_at,
                 "linked_to_ticker": bool(linked),
                 "sentiment": sentiment,
             }

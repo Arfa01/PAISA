@@ -4,9 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { Platform } from "../Platform";
 import { ApiError } from "../api/client";
-import { evaluatedPredictionSchema, selectedPredictionSchema } from "../api/schemas";
-import { DISCLAIMER, makeExperimentDetail, makeHistoricalPrices, makeMockClient, makeUnifiedComparisonData, RUN_ID } from "../test/fixtures";
-import { names } from "./data";
+import { forecastResponseSchema, evaluatedPredictionSchema, selectedPredictionSchema } from "../api/schemas";
+import { DISCLAIMER, makeExperimentDetail, makeHistoricalPrices, makeMockClient, makeRunList, makeRunListItem, makeUnifiedComparisonData, RUN_ID } from "../test/fixtures";
+import { contributions } from "../test/selectedEvidence";
+import { forecastStatus } from "../utils/forecastTime";
+import { forecast, market, names, validateDirection } from "./data";
 
 beforeEach(() => {
   history.replaceState({}, "", "/");
@@ -20,25 +22,24 @@ function nextSession() {
     baselines: { "majority-class-baseline": {accuracy: 0.55, balanced_accuracy: null, f1: null},
       "previous-direction-baseline": {accuracy: 0.5, balanced_accuracy: null, f1: null} },
   };
-  const contributions = [
-    {feature_name: "ma_5", feature_value: 95.5, shap_value: 0.02, rank: 2},
-    {feature_name: "rsi_14", feature_value: 49, shap_value: -0.12, rank: 1},
-  ];
+  const items = contributions();
   return selectedPredictionSchema.parse({
     ticker: "OGDC", mode: "forecast", schema_version: "1.0", verification_status: "PASS",
-    comparison_id: "comparison-test", forecast_id: "forecast-test", generated_at: "2026-02-02T15:00:00Z",
+    comparison_id: "CMP-TEST-OGDC-price-only-01", forecast_id: "FCT-20260202-150000-OGDC", generated_at: "2026-02-02T15:00:00Z",
     estimated_next_session_date: "2026-02-03", forecast_session_label: null, actual_outcome: null,
     staleness: {is_data_stale:true, last_trading_day:"2026-02-05", data_age_trading_days:3, stale_data_warning:null},
-    parity_check: null, data_provider: "verified_snapshot", feature_date:"2026-02-02",
+    parity_check: {passed:true, max_abs_diff:0, tolerance:1e-5, feature_date:"2026-01-30",
+      target_date:"2026-02-02", stored_probability_up:0.4, reproduced_probability_up:0.4},
+    data_provider: "pypsx_api", feature_date:"2026-02-02",
     latest_data_date:"2026-02-02", target_date:"2026-02-03",
-    selected_model:{variant_id:"M-005",registered_model_id:"registered-m-005",algorithm:"lstm",
-      label:"LSTM",selection_scope:"validation",selection_criterion:"balanced_accuracy",training_run_id:null,trained_at:null},
+    selected_model:{variant_id:"M-005",registered_model_id:"M-005-registered",algorithm:"lstm",
+      label:"LSTM",selection_scope:"validation",selection_criterion:"balanced_accuracy",training_run_id:"LSTM-TEST-01",trained_at:"2026-02-02T12:00:00Z"},
     prediction:{target:"next_trading_day_direction",predicted_class:0,predicted_direction:"down",
       confidence:0.6,class_probabilities:{up:0.4,down:0.6}},
     evaluation:{validation:split,shared_holdout:split},
-    local_explanation:{explanation_run_id:"forecast-test",source_pack_run_id:"forecast-test",
+    local_explanation:{explanation_run_id:"FCT-20260202-150000-OGDC",source_pack_run_id:"FCT-20260202-150000-OGDC",
       explainer_method:"Expected Gradients (LSTM)",expected_value:0.5, probability_up:0.4,
-      additivity_error:0,top_contributions:contributions,contributions,interpretation_policy:null},
+      additivity_error:0,top_contributions:items.slice(0,8),contributions:items,interpretation_policy:null},
     available_target_dates:[],limitations:[],disclaimer:DISCLAIMER,
   });
 }
@@ -58,8 +59,14 @@ function setup(path = "/") {
     portfolio_type: "variant_id" in m ? "model" : m.benchmark_id.replaceAll("-", "_"),
     total_equity: i ? m.ending_equity : m.initial_equity,
   })));
+  const winner = { ...pack.summary.reported_outcomes.validation_selected_model,
+    variant_id: "M-005", registered_model_id: "M-005-registered" };
   const client = Object.assign(makeMockClient(), {
     getSelectedPrediction: vi.fn().mockResolvedValue(nextSession()),
+    getUnifiedSources: vi.fn().mockResolvedValue(pack.sources),
+    getUnifiedSummary: vi.fn().mockResolvedValue({ ...pack.summary, reported_outcomes: {
+      ...pack.summary.reported_outcomes, validation_selected_model: winner,
+    }}),
     getNews: vi.fn().mockResolvedValue({ articles: [] }),
     getUnifiedComparisonData: vi.fn().mockResolvedValue(pack),
     getUnifiedExperiment: vi.fn(async (comparison_id: string, id: string) => {
@@ -72,7 +79,7 @@ function setup(path = "/") {
     getAllUnifiedEquityCurves: vi.fn().mockResolvedValue(points),
   });
   const mount = () => render(<StrictMode><Platform client={client} /></StrictMode>);
-  return { client, pack, points, mount, user: userEvent.setup() };
+  return { client, winner, pack, points, mount, user: userEvent.setup() };
 }
 
 it("lands on the investor overview, changes real ranges without refetching and preserves missing fields", async () => {
@@ -112,6 +119,16 @@ it("opens research directly and on remount with its own navigation", async () =>
   }
 });
 
+it("clears the research explanations fragment when navigating away", async () => {
+  const { client, mount, user } = setup("/research#explanations");
+  Object.assign(client, { listExplanationRuns: vi.fn().mockResolvedValue({ runs: [] }) });
+  mount();
+  expect(await screen.findByRole("button", { name: /Explanations/, current: "page" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: /Overview/ }));
+  expect(window.location.hash).toBe("");
+  expect(window.location.pathname).toBe("/research");
+});
+
 it("keeps non-increase, estimated probability, historical reliability and attribution distinct", async () => {
   const {mount} = setup("/#predictions");
   mount();
@@ -126,11 +143,13 @@ it("keeps non-increase, estimated probability, historical reliability and attrib
 });
 
 it("shows upward Tree SHAP evidence and withholds past or unverified forecasts", async () => {
-  const { client, mount, user } = setup("/#predictions");
+  const { client, winner, mount, user } = setup("/#predictions");
   const next = nextSession();
   next.selected_model.variant_id = "M-001";
-  next.selected_model.registered_model_id = "registered-m-001";
+  next.selected_model.registered_model_id = "M-001-registered";
   next.selected_model.algorithm = "random_forest";
+  next.selected_model.training_run_id = "TRN-TEST-01";
+  Object.assign(winner, next.selected_model);
   next.prediction = { ...next.prediction, predicted_class: 1, predicted_direction: "up",
     class_probabilities: { up: 0.6, down: 0.4 } };
   next.local_explanation = { ...next.local_explanation!, explainer_method: "Tree SHAP",
@@ -162,10 +181,18 @@ it("keeps a valid forecast on explanation retry and rejects a different explanat
 });
 
 it("renders all six portfolios and both benchmarks, including losses and signed returns", async () => {
-  const {mount,user} = setup("/#performance");
+  const {mount,user,pack} = setup("/#performance");
   mount();
   const table = within(await screen.findByRole("table"));
-  for (const model of Object.values(names)) expect(table.getByText(model)).toBeVisible();
+  expect(table.getByRole("columnheader", {name:"Balanced accuracy"})).toBeVisible();
+  for (const row of pack.predictionMetrics.models) {
+    const name = names[row.competitor_id as keyof typeof names];
+    const cell = table.getByText(name);
+    expect(cell).toBeVisible();
+    const balanced = within(cell.closest("tr")!).getAllByRole("cell")[1];
+    expect(balanced).toHaveTextContent(((row.balanced_accuracy ?? 0) * 100).toFixed(2) + "%");
+  }
+  expect(table.getAllByText("N/A")).toHaveLength(4);
   for (const value of ["Cash only","Controlled buy-and-hold","PKR -701.76","+5.99%","-3.89%","PKR 105,987.04"]) {
     expect(table.getByText(value)).toBeVisible();
   }
@@ -269,4 +296,129 @@ it("isolates API failures, hides internal errors and retries without fabricating
   expect(await screen.findByText(/60.00% model probability/)).toBeVisible();
   expect(screen.getByText(/News currently unavailable/)).toBeVisible();
   expect(client.listRuns).toHaveBeenCalledTimes(1);
+});
+
+it("requires affirmative numerical parity, real providers and matching model lineage", async () => {
+  const { client } = setup();
+  const next = nextSession();
+  const signal = new AbortController().signal;
+  const bad = [
+    { parity_check: null }, { data_provider: null }, {data_provider:"generated"},
+    ...[{passed:false}, {max_abs_diff:0.01}, {max_abs_diff:-1}, {max_abs_diff:Infinity},
+      {tolerance:0}, {tolerance:0.1}, {stored_probability_up:0.61}].map(change =>
+      ({parity_check:{...next.parity_check,...change}})),
+    ...[{training_run_id:null}, {training_run_id:"LSTM-other"}, {algorithm:"xgboost"},
+      {registered_model_id:"M-001-other"}, {registered_model_id:"M-005-other"}].map(change =>
+      ({selected_model:{...next.selected_model,...change}})),
+    {comparison_id:"CMP-different"}, {prediction:{...next.prediction, target:"unsupported"}},
+  ];
+  for (const mutation of bad) {
+    client.getSelectedPrediction.mockResolvedValueOnce({...next,...mutation});
+    await expect(forecast(client, signal)).rejects.toThrow();
+  }
+  await expect(forecast(client, signal)).resolves.toMatchObject({mode:"forecast"});
+});
+
+it("reconciles all feature values, ordering, ties and residuals independently of the forecast", async () => {
+  const {client, mount} = setup("/#predictions");
+  const next = nextSession();
+  const local = next.local_explanation!;
+  const validResidual = 0.00006196639;
+  local.expected_value += validResidual;
+  local.additivity_error = validResidual;
+  expect(selectedPredictionSchema.safeParse(next).success).toBe(true);
+  const full = local.contributions;
+  const top = local.top_contributions;
+  const invalid = [
+    { top_contributions: [{...top[0],shap_value:100}, ...top.slice(1)] },
+    { top_contributions: [{...top[0],feature_value:100}, ...top.slice(1)] },
+    { top_contributions: top.slice(1) },
+    { contributions: full.slice(0, -1) },
+    { contributions: [...full.slice(0,-1),full[0]] },
+    { contributions: [...full.slice(0,-1),{...full.at(-1),feature_name:"invented"}] },
+    { contributions: [...full.slice(0,-1),{...full.at(-1),shap_value:Infinity}] },
+    { contributions: full.map(c => c.rank > 17 ? {...c,rank:37-c.rank} : c) },
+    { contributions: full.map(c => c.rank < 3 ? {...c,rank:3-c.rank} : c) },
+    { additivity_error:0.9 }, { additivity_error:0 }, { expected_value:0.6 },
+    { probability_up:0.41, expected_value:0.51 + validResidual },
+    { explainer_method:"Tree SHAP" }, { source_pack_run_id:"another-pack" },
+  ];
+  for (const change of invalid) {
+    const response = {...next,local_explanation:{...local,...change}};
+    expect(selectedPredictionSchema.safeParse(response).success).toBe(false);
+    expect(forecastResponseSchema.parse(response).local_explanation).toBeNull();
+  }
+  client.getSelectedPrediction.mockResolvedValue({...next,local_explanation:{...local,...invalid[0]}});
+  mount();
+  expect(await screen.findByText(/60.00% model probability/)).toBeVisible();
+  expect(screen.getByText("Forecast explanation currently unavailable.")).toBeVisible();
+  expect(screen.queryByText(/Lowered/)).toBeNull();
+});
+
+it("separates the Karachi calendar date from weekday lag and forecast generation", () => {
+  const next = nextSession();
+  next.staleness = {...next.staleness!, is_data_stale:false, data_age_trading_days:0, last_trading_day:next.feature_date};
+  expect(forecastStatus(next,new Date("2026-02-02T18:59:59Z"))).toBe("Upcoming estimate");
+  expect(forecastStatus(next,new Date("2026-02-02T19:00:00Z"))).toMatch(/unconfirmed/);
+  expect(forecastStatus(next,new Date("2026-02-03T19:00:00Z"))).toBe("Historical forecast");
+  expect(forecastStatus({...next,generated_at:null},new Date("2026-02-02T18:00:00Z"))).toMatch(/unconfirmed/);
+});
+
+it("rejects wrong replay classes, direction, probability, confidence and correctness", () => {
+  const next = nextSession();
+  const replay = {...next, mode:"evaluated_past_session" as const, forecast_id:null, local_explanation:null,
+    actual_outcome:{actual_class:0,actual_direction:"down",prediction_correct:true}} as const;
+  const p = next.prediction;
+  for (const change of [
+    {predicted_direction:"up"}, {predicted_class:1, predicted_direction:"up"},
+    {confidence:0.4}, {class_probabilities:{up:0.6,down:0.4}},
+    {class_probabilities:{up:0.4,down:0.61}}, {confidence:NaN},
+  ] as const) {
+    const bad = {...replay, prediction:{...p,...change}};
+    expect(evaluatedPredictionSchema.safeParse(bad).success).toBe(false);
+    expect(() => validateDirection(bad)).toThrow();
+  }
+  expect(evaluatedPredictionSchema.safeParse({...replay,
+    actual_outcome:{...replay.actual_outcome,prediction_correct:false}}).success).toBe(false);
+  const tie = {...p,class_probabilities:{up:0.5,down:0.5},confidence:0.5};
+  expect(evaluatedPredictionSchema.safeParse({...replay,prediction:tie}).success).toBe(true);
+  expect(evaluatedPredictionSchema.safeParse({...replay,prediction:{...tie,predicted_class:1,predicted_direction:"up"},
+    actual_outcome:{...replay.actual_outcome,prediction_correct:false}}).success).toBe(false);
+});
+
+it("accepts live pypsx but rejects unsupported modes, mixed providers and reverse dates", async () => {
+  const {client} = setup();
+  const signal = new AbortController().signal;
+  const live = {...makeRunListItem(), source_mode:"live_pypsx_api"};
+  const runs = vi.mocked(client.listRuns);
+  for (const source_mode of ["unknown", "demo", "generated", ""]) {
+    runs.mockResolvedValueOnce(makeRunList([{...live,source_mode}]));
+    await expect(market(client,signal)).resolves.toBeNull();
+  }
+  runs.mockResolvedValue(makeRunList([live]));
+  const prices = makeHistoricalPrices();
+  prices.source_mode = live.source_mode;
+  prices.rows.forEach(r => {r.source = "pypsx_api";});
+  vi.mocked(client.getHistoricalPrices).mockResolvedValue(prices);
+  await expect(market(client,signal)).resolves.toEqual(prices);
+  prices.rows.reverse();
+  await expect(market(client,signal)).rejects.toThrow();
+  prices.rows.reverse();
+  for (const source of ["", "demo", "unknown", "generated", "psx_dps"]) {
+    prices.rows[0]!.source = source;
+    await expect(market(client,signal)).rejects.toThrow();
+  }
+});
+
+it("labels ingestion separately from publication and never scores a missing label", async () => {
+  const {client,mount} = setup("/#news");
+  client.getNews.mockResolvedValue({articles:[null, "2026-10-21"].map((published_at,i) => ({
+    article_id:String(i),title:"Article "+i,source_name:"Publisher",published_at,
+    available_at:"2026-10-23",linked_to_ticker:true,sentiment:null,
+  }))});
+  mount();
+  expect(await screen.findByText(/Publication date unavailable · Available 23 Oct 2026/)).toBeVisible();
+  expect(screen.getByText(/Published 21 Oct 2026/)).toBeVisible();
+  expect(screen.queryByText(/Published 23 Oct/)).toBeNull();
+  expect(screen.getAllByText("Sentiment unavailable")).toHaveLength(2);
 });

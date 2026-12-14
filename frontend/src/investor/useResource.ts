@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ApiError } from "../api/client";
 type Load<T> = (signal: AbortSignal) => Promise<T | null>;
 export type Resource<T> = {
@@ -8,7 +8,9 @@ export type Resource<T> = {
 };
 
 export function useResource<T>(load: Load<T>, enabled = true): Resource<T> {
-  const [attempt, retry] = useState(0);
+  const [attempt, setAttempt] = useState(0);
+  // Keep recovery listeners attached when navigation renders during hashchange.
+  const retry = useCallback(() => setAttempt(n => n + 1), []);
   const [result, setResult] = useState<{
     load: Load<T>; attempt: number; data: T | null; status: Resource<T>["status"];
   }>();
@@ -30,5 +32,5 @@ export function useResource<T>(load: Load<T>, enabled = true): Resource<T> {
     return () => controller.abort();
   }, [load, enabled, attempt]);
   const current = enabled && result?.load === load && result.attempt === attempt ? result : null;
-  return { data: current?.data ?? null, status: current?.status ?? "loading", retry: () => retry(n => n + 1) };
+  return { data: current?.data ?? null, status: current?.status ?? "loading", retry };
 }

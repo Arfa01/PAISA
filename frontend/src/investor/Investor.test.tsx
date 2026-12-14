@@ -1,4 +1,5 @@
 import { StrictMode } from "react";
+import { flushSync } from "react-dom";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -462,13 +463,27 @@ it("discovers only verified stocks, selects OGDC first and clears prior requests
   expect(screen.getByRole("heading", { name: /TEST PSX/ })).toBeVisible();
 });
 
-it("recovers a failed overview forecast once when entering AI Outlook", async () => {
-  const { client, mount, user } = setup();
+it.each([
+  ["/", "AI Outlook"],
+  ["/#predictions", "Overview"],
+  ["/#news", "AI Outlook"],
+  ["/#performance", "Overview"],
+])("recovers a 409 once when navigating from %s to %s", async (start, destination) => {
+  const { client, mount, user } = setup(start);
   client.getSelectedPrediction.mockRejectedValueOnce(new ApiError("missing", "http", 409));
   mount();
-  await screen.findByText("Next-session forecast currently unavailable.");
-  await user.click(screen.getByRole("link", { name: "AI Outlook" }));
+  // Chrome can commit the navigation render between native hashchange listeners.
+  // Flush after the router runs, before the failed forecast's listener runs.
+  window.addEventListener("hashchange", () => flushSync(() => {}), { once: true });
+  if (start === "/#news") await screen.findByText("No linked headlines available.");
+  else if (start === "/#performance") await screen.findByRole("table");
+  else await screen.findByText("Next-session forecast currently unavailable.");
+  expect(client.getSelectedPrediction).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("link", { name: destination }));
   expect(await screen.findByRole("meter")).toHaveAttribute("aria-valuenow", "40");
+  const other = destination === "Overview" ? "AI Outlook" : "Overview";
+  await user.click(screen.getByRole("link", { name: other }));
+  expect(await screen.findByRole("link", { name: other, current: "page" })).toBeVisible();
   expect(client.getSelectedPrediction).toHaveBeenCalledTimes(2);
   expect(document.querySelector('a[href^="/research"]')).toBeNull();
 });

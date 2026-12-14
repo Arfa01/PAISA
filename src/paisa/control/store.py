@@ -1,0 +1,448 @@
+"""SQLite WAL control store for PAISA auth sessions, settings, schedules, jobs & audit.
+
+Academic simulation; not financial advice.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sqlite3
+from typing import Any, Iterator
+
+DEFAULT_TRACKED_STOCKS = ["OGDC", "PPL", "MARI", "POL"]
+DEFAULT_NEWS_SOURCES = {
+    "gdelt": True,
+    "dawn_rss": False,  # Disabled by default: licence review required before public use.
+}
+DEFAULT_STALE_THRESHOLD_DAYS = 2
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class ControlStore:
+    """Thread-safe SQLite WAL persistence for the PAISA control plane."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    session_id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL,
+                    csrf_token TEXT NOT NULL,
+                    created_at_utc TEXT NOT NULL,
+                    expires_at_utc TEXT NOT NULL,
+                    revoked_at_utc TEXT,
+                    last_seen_at_utc TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS rate_limits (
+                    bucket_key TEXT PRIMARY KEY,
+                    window_start_epoch REAL NOT NULL,
+                    attempt_count INTEGER NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS audit_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp_utc TEXT NOT NULL,
+                    username TEXT,
+                    action TEXT NOT NULL,
+                    target TEXT,
+                    outcome TEXT NOT NULL,
+                    client_ip TEXT,
+                    detail_json TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL,
+                    updated_by TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS schedule_config (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    daily_time_pkt TEXT NOT NULL DEFAULT '16:30',
+                    retry_time_pkt TEXT NOT NULL DEFAULT '08:00',
+                    run_prices_and_forecast INTEGER NOT NULL DEFAULT 1,
+                    run_news INTEGER NOT NULL DEFAULT 0,
+                    monthly_retrain_enabled INTEGER NOT NULL DEFAULT 0,
+                    updated_at_utc TEXT NOT NULL,
+                    updated_by TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS active_pointers (
+                    pointer_name TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    manifest_sha256 TEXT NOT NULL,
+                    promoted_at_utc TEXT NOT NULL,
+                    promoted_by TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS jobs (
+                    job_id TEXT PRIMARY KEY,
+                    job_type TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    trigger_source TEXT NOT NULL,
+                    requested_by TEXT NOT NULL,
+                    params_json TEXT NOT NULL,
+                    created_at_utc TEXT NOT NULL,
+                    started_at_utc TEXT,
+                    finished_at_utc TEXT,
+                    summary_json TEXT,
+                    error_message TEXT,
+                    cancel_requested INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS job_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+                    seq INTEGER NOT NULL,
+                    timestamp_utc TEXT NOT NULL,
+                    level TEXT NOT NULL,
+                    message TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_job_logs_job_seq
+                    ON job_logs(job_id, seq);
+                CREATE INDEX IF NOT EXISTS idx_jobs_status
+                    ON jobs(status, created_at_utc);
+                """
+            )
+            now = utc_now_iso()
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO schedule_config (
+                    id, enabled, daily_time_pkt, retry_time_pkt,
+                    run_prices_and_forecast, run_news, monthly_retrain_enabled,
+                    updated_at_utc, updated_by
+                ) VALUES (1, 0, '16:30', '08:00', 1, 0, 0, ?, 'system')
+                """,
+                (now,),
+            )
+            default_settings = {
+                "stocks": DEFAULT_TRACKED_STOCKS,
+                "news_sources": DEFAULT_NEWS_SOURCES,
+                "stale_threshold_trading_days": DEFAULT_STALE_THRESHOLD_DAYS,
+            }
+            for key, value in default_settings.items():
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO app_settings (key, value_json, updated_at_utc, updated_by)
+                    VALUES (?, ?, ?, 'system')
+                    """,
+                    (key, json.dumps(value), now),
+                )
+
+    # ---- Sessions ----
+
+    def create_session(
+        self,
+        *,
+        session_id: str,
+        username: str,
+        csrf_token: str,
+        expires_at_utc: str,
+    ) -> None:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO sessions (
+                    session_id, username, csrf_token,
+                    created_at_utc, expires_at_utc, revoked_at_utc, last_seen_at_utc
+                ) VALUES (?, ?, ?, ?, ?, NULL, ?)
+                """,
+                (session_id, username, csrf_token, now, expires_at_utc, now),
+            )
+
+    def get_active_session(self, session_id: str) -> dict[str, Any] | None:
+        now_dt = datetime.now(timezone.utc)
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT session_id, username, csrf_token, created_at_utc,
+                       expires_at_utc, revoked_at_utc, last_seen_at_utc
+                FROM sessions
+                WHERE session_id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+            if row is None or row["revoked_at_utc"] is not None:
+                return None
+            expires_dt = datetime.fromisoformat(row["expires_at_utc"])
+            if expires_dt <= now_dt:
+                return None
+            conn.execute(
+                "UPDATE sessions SET last_seen_at_utc = ? WHERE session_id = ?",
+                (now_dt.isoformat(), session_id),
+            )
+            return dict(row)
+
+    def revoke_session(self, session_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE sessions SET revoked_at_utc = ? WHERE session_id = ? AND revoked_at_utc IS NULL",
+                (utc_now_iso(), session_id),
+            )
+
+    # ---- Rate limiting ----
+
+    def check_and_increment_rate_limit(
+        self,
+        *,
+        bucket_key: str,
+        max_attempts: int,
+        window_seconds: int,
+        now_epoch: float | None = None,
+    ) -> tuple[bool, int]:
+        """Return ``(allowed, retry_after_seconds)``."""
+        now = datetime.now(timezone.utc).timestamp() if now_epoch is None else now_epoch
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT window_start_epoch, attempt_count FROM rate_limits WHERE bucket_key = ?",
+                (bucket_key,),
+            ).fetchone()
+            if row is None or (now - float(row["window_start_epoch"])) >= window_seconds:
+                conn.execute(
+                    """
+                    INSERT INTO rate_limits (bucket_key, window_start_epoch, attempt_count)
+                    VALUES (?, ?, 1)
+                    ON CONFLICT(bucket_key) DO UPDATE SET
+                        window_start_epoch = excluded.window_start_epoch,
+                        attempt_count = 1
+                    """,
+                    (bucket_key, now),
+                )
+                return True, 0
+            count = int(row["attempt_count"])
+            if count >= max_attempts:
+                retry_after = max(1, int(window_seconds - (now - float(row["window_start_epoch"]))))
+                return False, retry_after
+            conn.execute(
+                "UPDATE rate_limits SET attempt_count = attempt_count + 1 WHERE bucket_key = ?",
+                (bucket_key,),
+            )
+            return True, 0
+
+    def reset_rate_limit(self, bucket_key: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM rate_limits WHERE bucket_key = ?", (bucket_key,))
+
+    # ---- Audit log ----
+
+    def record_audit(
+        self,
+        *,
+        username: str | None,
+        action: str,
+        outcome: str,
+        target: str | None = None,
+        client_ip: str | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO audit_log (
+                    timestamp_utc, username, action, target, outcome, client_ip, detail_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    utc_now_iso(),
+                    username,
+                    action,
+                    target,
+                    outcome,
+                    client_ip,
+                    json.dumps(detail) if detail is not None else None,
+                ),
+            )
+
+    def list_audit_log(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        clamped = max(1, min(200, int(limit)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, timestamp_utc, username, action, target, outcome, client_ip, detail_json
+                FROM audit_log
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (clamped,),
+            ).fetchall()
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            raw_detail = item.pop("detail_json")
+            item["detail"] = json.loads(raw_detail) if raw_detail else None
+            results.append(item)
+        return results
+
+    # ---- Settings ----
+
+    def get_settings(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT key, value_json, updated_at_utc, updated_by FROM app_settings"
+            ).fetchall()
+        out: dict[str, Any] = {}
+        latest_updated: str | None = None
+        latest_by: str | None = None
+        for row in rows:
+            out[row["key"]] = json.loads(row["value_json"])
+            if latest_updated is None or row["updated_at_utc"] > latest_updated:
+                latest_updated = row["updated_at_utc"]
+                latest_by = row["updated_by"]
+        out["updated_at_utc"] = latest_updated
+        out["updated_by"] = latest_by
+        return out
+
+    def update_settings(self, updates: dict[str, Any], *, updated_by: str) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            for key, value in updates.items():
+                conn.execute(
+                    """
+                    INSERT INTO app_settings (key, value_json, updated_at_utc, updated_by)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value_json = excluded.value_json,
+                        updated_at_utc = excluded.updated_at_utc,
+                        updated_by = excluded.updated_by
+                    """,
+                    (key, json.dumps(value), now, updated_by),
+                )
+        return self.get_settings()
+
+    # ---- Schedule ----
+
+    def get_schedule(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT enabled, daily_time_pkt, retry_time_pkt,
+                       run_prices_and_forecast, run_news, monthly_retrain_enabled,
+                       updated_at_utc, updated_by
+                FROM schedule_config
+                WHERE id = 1
+                """
+            ).fetchone()
+        assert row is not None
+        return {
+            "enabled": bool(row["enabled"]),
+            "daily_time_pkt": row["daily_time_pkt"],
+            "retry_time_pkt": row["retry_time_pkt"],
+            "run_prices_and_forecast": bool(row["run_prices_and_forecast"]),
+            "run_news": bool(row["run_news"]),
+            "monthly_retrain_enabled": bool(row["monthly_retrain_enabled"]),
+            "updated_at_utc": row["updated_at_utc"],
+            "updated_by": row["updated_by"],
+        }
+
+    def update_schedule(
+        self,
+        *,
+        enabled: bool,
+        daily_time_pkt: str,
+        retry_time_pkt: str,
+        run_prices_and_forecast: bool,
+        run_news: bool,
+        monthly_retrain_enabled: bool,
+        updated_by: str,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE schedule_config
+                SET enabled = ?,
+                    daily_time_pkt = ?,
+                    retry_time_pkt = ?,
+                    run_prices_and_forecast = ?,
+                    run_news = ?,
+                    monthly_retrain_enabled = ?,
+                    updated_at_utc = ?,
+                    updated_by = ?
+                WHERE id = 1
+                """,
+                (
+                    int(enabled),
+                    daily_time_pkt,
+                    retry_time_pkt,
+                    int(run_prices_and_forecast),
+                    int(run_news),
+                    int(monthly_retrain_enabled),
+                    now,
+                    updated_by,
+                ),
+            )
+        return self.get_schedule()
+
+    # ---- Active pointers (used by Phase 2 manual model promote) ----
+
+    def get_active_pointer(self, pointer_name: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT pointer_name, run_id, manifest_sha256, promoted_at_utc, promoted_by
+                FROM active_pointers
+                WHERE pointer_name = ?
+                """,
+                (pointer_name,),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def set_active_pointer(
+        self,
+        *,
+        pointer_name: str,
+        run_id: str,
+        manifest_sha256: str,
+        promoted_by: str,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO active_pointers (
+                    pointer_name, run_id, manifest_sha256, promoted_at_utc, promoted_by
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(pointer_name) DO UPDATE SET
+                    run_id = excluded.run_id,
+                    manifest_sha256 = excluded.manifest_sha256,
+                    promoted_at_utc = excluded.promoted_at_utc,
+                    promoted_by = excluded.promoted_by
+                """,
+                (pointer_name, run_id, manifest_sha256, now, promoted_by),
+            )
+        result = self.get_active_pointer(pointer_name)
+        assert result is not None
+        return result

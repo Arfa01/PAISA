@@ -1,0 +1,259 @@
+"""Tests for Task 7 Phase 1: whole-dashboard auth, SQLite WAL control store, write-only secrets.
+
+Academic simulation; not financial advice.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import stat
+
+from fastapi.testclient import TestClient
+import pytest
+
+from paisa.api.main import app
+from paisa.control import (
+    ADMIN_PASSWORD_HASH_ENV,
+    ADMIN_USERNAME_ENV,
+    AUTH_ENABLED_ENV,
+    CONTROL_DB_ENV,
+    CSRF_HEADER_NAME,
+    SECRETS_FILE_ENV,
+    SECRETS_KEY_ENV,
+    SESSION_COOKIE_NAME,
+    SESSION_SECRET_ENV,
+)
+from paisa.control.auth import hash_password, verify_password
+from paisa.control.secrets_store import EncryptedSecretsStore, SecretsStoreError
+from paisa.control.store import ControlStore
+
+
+@pytest.fixture()
+def auth_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    db_path = tmp_path / "control.sqlite3"
+    secrets_path = tmp_path / "secrets.enc"
+    password = "CorrectHorseBatteryStaple!2026"
+    pw_hash = hash_password(password)
+    master_key = "super-secret-master-key-for-testing-32bytes"
+
+    monkeypatch.setenv(CONTROL_DB_ENV, str(db_path))
+    monkeypatch.setenv(SECRETS_FILE_ENV, str(secrets_path))
+    monkeypatch.setenv(SECRETS_KEY_ENV, master_key)
+    monkeypatch.setenv(AUTH_ENABLED_ENV, "true")
+    monkeypatch.setenv(ADMIN_USERNAME_ENV, "waqas-admin")
+    monkeypatch.setenv(ADMIN_PASSWORD_HASH_ENV, pw_hash)
+    monkeypatch.setenv(SESSION_SECRET_ENV, "test-session-signing-secret-1234567890")
+
+    return {
+        "db_path": db_path,
+        "secrets_path": secrets_path,
+        "username": "waqas-admin",
+        "password": password,
+        "master_key": master_key,
+    }
+
+
+def _login(client: TestClient, username: str, password: str) -> str:
+    resp = client.post("/api/v1/auth/login", json={"username": username, "password": password})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["authenticated"] is True
+    assert data["csrf_token"]
+    return str(data["csrf_token"])
+
+
+def test_password_hashing_roundtrip() -> None:
+    hashed = hash_password("MyStrongPassword!99")
+    assert hashed.startswith("scrypt$")
+    assert verify_password("MyStrongPassword!99", hashed) is True
+    assert verify_password("WrongPassword!99", hashed) is False
+    with pytest.raises(ValueError):
+        hash_password("short")
+
+
+def test_whole_dashboard_auth_gate_blocks_all_data_and_admin_routes(
+    auth_env: dict[str, Any],
+) -> None:
+    client = TestClient(app)
+
+    # Public routes stay reachable
+    assert client.get("/health").status_code == 200
+    sess = client.get("/api/v1/auth/session")
+    assert sess.status_code == 200
+    assert sess.json()["auth_enabled"] is True
+    assert sess.json()["authenticated"] is False
+
+    # Every dashboard data route and admin route is blocked with 401
+    for path in (
+        "/stocks",
+        "/api/v1/experiment-comparisons",
+        "/api/v1/system/freshness",
+        "/api/v1/admin/settings",
+        "/api/v1/admin/schedule",
+        "/api/v1/admin/secrets/status",
+    ):
+        resp = client.get(path)
+        assert resp.status_code == 401, f"Expected 401 for {path}, got {resp.status_code}"
+
+    # After login, dashboard routes succeed
+    csrf = _login(client, auth_env["username"], auth_env["password"])
+    assert SESSION_COOKIE_NAME in client.cookies
+    assert client.get("/api/v1/system/freshness").status_code == 200
+    assert client.get("/api/v1/experiment-comparisons").status_code == 200
+    assert client.get("/api/v1/admin/settings").status_code == 200
+
+    # Mutating route without CSRF fails with 403
+    no_csrf = client.put("/api/v1/admin/settings", json={"stocks": ["OGDC", "PPL"]})
+    assert no_csrf.status_code == 403
+
+    # Mutating route with wrong CSRF fails with 403
+    bad_csrf = client.put(
+        "/api/v1/admin/settings",
+        json={"stocks": ["OGDC", "PPL"]},
+        headers={CSRF_HEADER_NAME: "wrong-token"},
+    )
+    assert bad_csrf.status_code == 403
+
+    # Mutating route with valid CSRF succeeds and persists
+    ok = client.put(
+        "/api/v1/admin/settings",
+        json={"stocks": ["ogdc", "ppl", "mari"], "stale_threshold_trading_days": 3},
+        headers={CSRF_HEADER_NAME: csrf},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["stocks"] == ["OGDC", "PPL", "MARI"]
+    assert ok.json()["stale_threshold_trading_days"] == 3
+
+
+def test_logout_revokes_session_server_side(auth_env: dict[str, Any]) -> None:
+    client = TestClient(app)
+    _login(client, auth_env["username"], auth_env["password"])
+    saved_cookie = client.cookies.get(SESSION_COOKIE_NAME)
+    assert saved_cookie is not None
+
+    out = client.post("/api/v1/auth/logout")
+    assert out.status_code == 200
+    assert out.json()["authenticated"] is False
+
+    # Replaying the revoked cookie must fail with 401
+    replay_client = TestClient(app)
+    replay_client.cookies.set(SESSION_COOKIE_NAME, saved_cookie)
+    assert replay_client.get("/api/v1/system/freshness").status_code == 401
+    assert replay_client.get("/api/v1/admin/settings").status_code == 401
+
+
+def test_login_rate_limiting_returns_429(auth_env: dict[str, Any]) -> None:
+    client = TestClient(app)
+    for _ in range(5):
+        r = client.post(
+            "/api/v1/auth/login",
+            json={"username": auth_env["username"], "password": "wrong-password"},
+        )
+        assert r.status_code == 401
+
+    blocked = client.post(
+        "/api/v1/auth/login",
+        json={"username": auth_env["username"], "password": auth_env["password"]},
+    )
+    assert blocked.status_code == 429
+    assert int(blocked.headers["Retry-After"]) >= 1
+
+
+def test_admin_routes_fail_closed_when_auth_not_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(CONTROL_DB_ENV, str(tmp_path / "control.sqlite3"))
+    monkeypatch.delenv(ADMIN_PASSWORD_HASH_ENV, raising=False)
+    monkeypatch.setenv(AUTH_ENABLED_ENV, "false")
+
+    client = TestClient(app)
+    # Read-only health still works, admin routes MUST fail closed with 503
+    assert client.get("/health").status_code == 200
+    assert client.get("/api/v1/admin/settings").status_code == 503
+    assert client.get("/api/v1/admin/secrets/status").status_code == 503
+
+
+def test_write_only_encrypted_secrets_and_redaction(auth_env: dict[str, Any]) -> None:
+    client = TestClient(app)
+    csrf = _login(client, auth_env["username"], auth_env["password"])
+
+    # Initially unconfigured
+    st0 = client.get("/api/v1/admin/secrets/status")
+    assert st0.status_code == 200
+    assert all(item["configured"] is False for item in st0.json()["secrets"])
+
+    # Unknown key rejected with 422
+    bad_key = client.put(
+        "/api/v1/admin/secrets",
+        json={"secrets": {"arbitrary_key": "value-123456"}},
+        headers={CSRF_HEADER_NAME: csrf},
+    )
+    assert bad_key.status_code == 422
+
+    # Valid write-only secret saved encrypted
+    secret_val = "psx_live_super_secret_token_987654321"
+    put_resp = client.put(
+        "/api/v1/admin/secrets",
+        json={"secrets": {"pypsx_api_key": secret_val}},
+        headers={CSRF_HEADER_NAME: csrf},
+    )
+    assert put_resp.status_code == 200
+    # Response body must NEVER contain the secret value
+    assert secret_val not in put_resp.text
+    status_items = {item["key_name"]: item for item in put_resp.json()["secrets"]}
+    assert status_items["pypsx_api_key"]["configured"] is True
+    assert status_items["pypsx_api_key"]["updated_at_utc"] is not None
+    assert status_items["currencyfreaks_api_key"]["configured"] is False
+
+    # Raw encrypted file must NOT contain plaintext secret and must be 0o600 on POSIX
+    secrets_path: Path = auth_env["secrets_path"]
+    raw_bytes = secrets_path.read_bytes()
+    assert secret_val.encode("utf-8") not in raw_bytes
+    if os.name != "nt":
+        assert stat.S_IMODE(secrets_path.stat().st_mode) == 0o600
+
+    # Worker accessor decrypts accurately and log scrubber redacts it
+    store = EncryptedSecretsStore(secrets_path, master_key=auth_env["master_key"])
+    assert store.get_secret_for_worker("pypsx_api_key") == secret_val
+    scrubbed = store.scrub_secrets(f"Request failed with key={secret_val} on retry")
+    assert secret_val not in scrubbed
+    assert "[REDACTED]" in scrubbed
+
+    # Tampered secrets file fails closed
+    tampered = raw_bytes[:-3] + b"XXX"
+    secrets_path.write_bytes(tampered)
+    with pytest.raises(SecretsStoreError):
+        store.get_secret_for_worker("pypsx_api_key")
+
+
+def test_schedule_and_audit_log_persist(auth_env: dict[str, Any]) -> None:
+    client = TestClient(app)
+    csrf = _login(client, auth_env["username"], auth_env["password"])
+
+    upd = client.put(
+        "/api/v1/admin/schedule",
+        json={
+            "enabled": True,
+            "daily_time_pkt": "16:30",
+            "retry_time_pkt": "08:00",
+            "run_prices_and_forecast": True,
+            "run_news": True,
+            "monthly_retrain_enabled": False,
+        },
+        headers={CSRF_HEADER_NAME: csrf},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["enabled"] is True
+    assert upd.json()["daily_time_pkt"] == "16:30"
+
+    # Re-open ControlStore fresh from disk to confirm WAL persistence
+    reloaded = ControlStore(auth_env["db_path"])
+    assert reloaded.get_schedule()["enabled"] is True
+    assert reloaded.get_schedule()["run_news"] is True
+
+    audit = client.get("/api/v1/admin/audit?limit=20")
+    assert audit.status_code == 200
+    actions = [entry["action"] for entry in audit.json()["entries"]]
+    assert "auth.login" in actions
+    assert "admin.schedule.update" in actions

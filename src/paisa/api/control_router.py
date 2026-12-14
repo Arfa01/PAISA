@@ -1,0 +1,415 @@
+"""Authentication, freshness, and admin control-plane routes for PAISA (Task 7).
+
+All ``/api/v1/admin/*`` endpoints fail closed when authentication is not
+configured or when the caller lacks a valid session cookie and CSRF header.
+Write-only secret endpoints never echo secret values back over HTTP.
+
+Academic simulation; not financial advice.
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+from pathlib import Path
+import re
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from paisa.control import (
+    ADMIN_PASSWORD_HASH_ENV,
+    SESSION_COOKIE_NAME,
+    get_control_db_path,
+    get_secrets_file_path,
+)
+from paisa.control.auth import (
+    LOGIN_RATE_LIMIT_MAX,
+    LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    create_login_session,
+    get_admin_username,
+    get_client_ip,
+    is_auth_configured,
+    is_whole_dashboard_auth_enabled,
+    require_admin_session,
+    resolve_session_from_request,
+    verify_password,
+    verify_session_cookie,
+)
+from paisa.control.secrets_store import (
+    ALLOWED_SECRET_KEY_SET,
+    EncryptedSecretsStore,
+    SecretsNotConfiguredError,
+    SecretsStoreError,
+)
+from paisa.control.store import ControlStore
+from paisa.experiments.sentiment_experiment import ACADEMIC_DISCLAIMER
+
+router = APIRouter(prefix="/api/v1", tags=["control-v1"])
+
+_TICKER_RE = re.compile(r"^[A-Z0-9]{2,12}$")
+_HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+
+
+def _store() -> ControlStore:
+    return ControlStore(get_control_db_path())
+
+
+def _secrets_store() -> EncryptedSecretsStore:
+    return EncryptedSecretsStore(get_secrets_file_path())
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class SettingsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    stocks: list[str] | None = None
+    news_sources: dict[str, bool] | None = None
+    stale_threshold_trading_days: int | None = Field(default=None, ge=1, le=30)
+
+    @field_validator("stocks")
+    @classmethod
+    def _validate_stocks(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            sym = item.strip().upper()
+            if not _TICKER_RE.fullmatch(sym):
+                raise ValueError(f"Invalid PSX ticker symbol: {item!r}")
+            if sym not in seen:
+                seen.add(sym)
+                cleaned.append(sym)
+        if not cleaned:
+            raise ValueError("At least one stock ticker must be configured.")
+        return cleaned
+
+    @field_validator("news_sources")
+    @classmethod
+    def _validate_news_sources(cls, value: dict[str, bool] | None) -> dict[str, bool] | None:
+        if value is None:
+            return None
+        allowed = {"gdelt", "dawn_rss"}
+        unknown = set(value) - allowed
+        if unknown:
+            raise ValueError(f"Unknown news source(s): {sorted(unknown)}")
+        return {k: bool(v) for k, v in value.items()}
+
+
+class ScheduleUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    daily_time_pkt: str
+    retry_time_pkt: str = "08:00"
+    run_prices_and_forecast: bool = True
+    run_news: bool = False
+    monthly_retrain_enabled: bool = False
+
+    @field_validator("daily_time_pkt", "retry_time_pkt")
+    @classmethod
+    def _validate_hhmm(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _HHMM_RE.fullmatch(cleaned):
+            raise ValueError("Time must be in 24-hour HH:MM format (e.g. '16:30').")
+        return cleaned
+
+
+class SecretsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    secrets: dict[str, str] = Field(min_length=1)
+
+    @field_validator("secrets")
+    @classmethod
+    def _validate_secret_keys(cls, value: dict[str, str]) -> dict[str, str]:
+        unknown = set(value) - ALLOWED_SECRET_KEY_SET
+        if unknown:
+            raise ValueError(f"Unsupported secret key(s): {sorted(unknown)}")
+        for k, v in value.items():
+            if not v.strip() or any(ord(ch) < 32 for ch in v):
+                raise ValueError(f"Secret '{k}' must be a non-empty printable string.")
+        return value
+
+
+# ---- Authentication endpoints ----
+
+
+@router.get("/auth/session")
+def get_auth_session(request: Request) -> dict[str, Any]:
+    auth_enabled = is_whole_dashboard_auth_enabled()
+    configured = is_auth_configured()
+    if not configured:
+        return {
+            "auth_enabled": auth_enabled,
+            "auth_configured": False,
+            "authenticated": False,
+            "username": None,
+            "csrf_token": None,
+            "disclaimer": ACADEMIC_DISCLAIMER,
+        }
+    store = _store()
+    session = resolve_session_from_request(request, store)
+    if session is None:
+        return {
+            "auth_enabled": auth_enabled,
+            "auth_configured": True,
+            "authenticated": False,
+            "username": None,
+            "csrf_token": None,
+            "disclaimer": ACADEMIC_DISCLAIMER,
+        }
+    return {
+        "auth_enabled": auth_enabled,
+        "auth_configured": True,
+        "authenticated": True,
+        "username": session["username"],
+        "csrf_token": session["csrf_token"],
+        "expires_at_utc": session["expires_at_utc"],
+        "disclaimer": ACADEMIC_DISCLAIMER,
+    }
+
+
+@router.post("/auth/login")
+def login(payload: LoginRequest, request: Request, response: Response) -> dict[str, Any]:
+    if not is_auth_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Admin authentication is not configured on this server.",
+        )
+    store = _store()
+    client_ip = get_client_ip(request)
+    bucket = f"login:{client_ip}"
+    allowed, retry_after = store.check_and_increment_rate_limit(
+        bucket_key=bucket,
+        max_attempts=LOGIN_RATE_LIMIT_MAX,
+        window_seconds=LOGIN_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    if not allowed:
+        store.record_audit(
+            username=payload.username,
+            action="auth.login",
+            outcome="rate_limited",
+            client_ip=client_ip,
+        )
+        raise HTTPException(
+            status_code=429,
+            detail="Too many failed sign-in attempts. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    expected_user = get_admin_username()
+    stored_hash = os.getenv(ADMIN_PASSWORD_HASH_ENV, "").strip()
+    user_ok = hmac.compare_digest(payload.username.strip(), expected_user)
+    pw_ok = verify_password(payload.password, stored_hash)
+    if not (user_ok and pw_ok):
+        store.record_audit(
+            username=payload.username.strip(),
+            action="auth.login",
+            outcome="invalid_credentials",
+            client_ip=client_ip,
+        )
+        raise HTTPException(status_code=401, detail="Invalid username or password.")
+
+    store.reset_rate_limit(bucket)
+    session_info = create_login_session(store=store, username=expected_user, response=response)
+    store.record_audit(
+        username=expected_user,
+        action="auth.login",
+        outcome="success",
+        client_ip=client_ip,
+    )
+    return {**session_info, "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+@router.post("/auth/logout")
+def logout(request: Request, response: Response) -> dict[str, Any]:
+    store = _store()
+    cookie_val = request.cookies.get(SESSION_COOKIE_NAME)
+    session_id = verify_session_cookie(cookie_val)
+    username: str | None = None
+    if session_id is not None:
+        session = store.get_active_session(session_id)
+        if session is not None:
+            username = session["username"]
+        store.revoke_session(session_id)
+        store.record_audit(
+            username=username,
+            action="auth.logout",
+            outcome="success",
+            client_ip=get_client_ip(request),
+        )
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"authenticated": False, "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+# ---- System freshness (read-only; protected by whole-dashboard auth when enabled) ----
+
+
+def _newest_pack_name(root_env: str, prefix: str) -> str | None:
+    raw = os.getenv(root_env)
+    if not raw:
+        return None
+    root = Path(raw)
+    if not root.is_dir():
+        return None
+    names = sorted(
+        child.name
+        for child in root.iterdir()
+        if child.is_dir() and not child.is_symlink() and child.name.startswith(prefix)
+    )
+    return names[-1] if names else None
+
+
+@router.get("/system/freshness")
+def get_system_freshness() -> dict[str, Any]:
+    store = _store()
+    active_cmp = store.get_active_pointer("active_comparison")
+    schedule = store.get_schedule()
+    return {
+        "active_comparison_run_id": (
+            active_cmp["run_id"]
+            if active_cmp
+            else os.getenv("PAISA_DEFAULT_UNIFIED_COMPARISON_RUN_ID")
+            or _newest_pack_name("PAISA_UNIFIED_COMPARISON_ROOT", "CMP-")
+        ),
+        "latest_forecast_pack_id": _newest_pack_name("PAISA_FORECAST_ROOT", "FCT-"),
+        "latest_experiment_pack_id": _newest_pack_name(
+            "PAISA_EXPERIMENT_COMPARISONS_ROOT", "EXP-"
+        ),
+        "schedule_enabled": schedule["enabled"],
+        "daily_time_pkt": schedule["daily_time_pkt"],
+        "disclaimer": ACADEMIC_DISCLAIMER,
+    }
+
+
+# ---- Admin settings, schedule, write-only secrets & audit log ----
+
+
+@router.get("/admin/settings")
+def get_admin_settings(
+    _session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    return {**_store().get_settings(), "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+@router.put("/admin/settings")
+def update_admin_settings(
+    payload: SettingsUpdateRequest,
+    request: Request,
+    session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    updates: dict[str, Any] = {}
+    if payload.stocks is not None:
+        updates["stocks"] = payload.stocks
+    if payload.news_sources is not None:
+        updates["news_sources"] = payload.news_sources
+    if payload.stale_threshold_trading_days is not None:
+        updates["stale_threshold_trading_days"] = payload.stale_threshold_trading_days
+    if not updates:
+        raise HTTPException(status_code=400, detail="No setting fields provided.")
+
+    store = _store()
+    updated = store.update_settings(updates, updated_by=session["username"])
+    store.record_audit(
+        username=session["username"],
+        action="admin.settings.update",
+        target=",".join(sorted(updates)),
+        outcome="success",
+        client_ip=get_client_ip(request),
+        detail={"updated_keys": sorted(updates)},
+    )
+    return {**updated, "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+@router.get("/admin/schedule")
+def get_admin_schedule(
+    _session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    return {**_store().get_schedule(), "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+@router.put("/admin/schedule")
+def update_admin_schedule(
+    payload: ScheduleUpdateRequest,
+    request: Request,
+    session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    store = _store()
+    updated = store.update_schedule(
+        enabled=payload.enabled,
+        daily_time_pkt=payload.daily_time_pkt,
+        retry_time_pkt=payload.retry_time_pkt,
+        run_prices_and_forecast=payload.run_prices_and_forecast,
+        run_news=payload.run_news,
+        monthly_retrain_enabled=payload.monthly_retrain_enabled,
+        updated_by=session["username"],
+    )
+    store.record_audit(
+        username=session["username"],
+        action="admin.schedule.update",
+        target="schedule_config",
+        outcome="success",
+        client_ip=get_client_ip(request),
+        detail={
+            "enabled": payload.enabled,
+            "daily_time_pkt": payload.daily_time_pkt,
+            "monthly_retrain_enabled": payload.monthly_retrain_enabled,
+        },
+    )
+    return {**updated, "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+@router.get("/admin/secrets/status")
+def get_admin_secrets_status(
+    _session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    try:
+        items = _secrets_store().get_status()
+    except SecretsStoreError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"secrets": items, "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+@router.put("/admin/secrets")
+def put_admin_secrets(
+    payload: SecretsUpdateRequest,
+    request: Request,
+    session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    store = _store()
+    try:
+        status = _secrets_store().set_secrets(payload.secrets, updated_by=session["username"])
+    except SecretsNotConfiguredError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except SecretsStoreError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    store.record_audit(
+        username=session["username"],
+        action="admin.secrets.update",
+        target=",".join(sorted(payload.secrets)),
+        outcome="success",
+        client_ip=get_client_ip(request),
+        detail={"keys_updated": sorted(payload.secrets)},
+    )
+    return {"secrets": status, "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+@router.get("/admin/audit")
+def get_admin_audit(
+    limit: int = Query(default=50, ge=1, le=200),
+    _session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    entries = _store().list_audit_log(limit=limit)
+    return {"total": len(entries), "entries": entries, "disclaimer": ACADEMIC_DISCLAIMER}

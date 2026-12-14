@@ -17,13 +17,16 @@ from paisa.api.experiment_comparisons_router import (
     router as experiment_comparisons_v1_router,
 )
 from paisa.api.router_v1 import router as results_v1_router
+from paisa.api.control_router import router as control_v1_router
 from paisa.api.selected_prediction_router import router as selected_prediction_v1_router
 from paisa.api.schemas import HealthResponse
 from paisa.config import get_paths
+from paisa.control.auth import WholeDashboardAuthMiddleware
 from paisa.features import FEATURE_COLUMNS
 
 paths = get_paths(data_dir=os.getenv("PAISA_DATA_DIR"), model_dir=os.getenv("PAISA_MODEL_DIR"))
 app = FastAPI(title="PAISA v0 API", version="0.1.0")
+app.add_middleware(WholeDashboardAuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -241,3 +244,4 @@ app.include_router(news_router)
 app.include_router(explanations_v1_router)
 app.include_router(experiment_comparisons_v1_router)
 app.include_router(selected_prediction_v1_router)
+app.include_router(control_v1_router)

@@ -47,7 +47,7 @@ from paisa.control.secrets_store import (
     SecretsStoreError,
 )
 from paisa.control.store import ControlStore, JobAlreadyActiveError
-from paisa.control.worker import JobType
+from paisa.control.worker import JobType, sanitize_public_message
 from paisa.experiments.sentiment_experiment import ACADEMIC_DISCLAIMER
 
 router = APIRouter(prefix="/api/v1", tags=["control-v1"])
@@ -462,6 +462,9 @@ def list_admin_jobs(
     _session: dict[str, Any] = Depends(require_admin_session),
 ) -> dict[str, Any]:
     jobs = _store().list_jobs(limit=limit)
+    for job in jobs:
+        if isinstance(job.get("error_message"), str):
+            job["error_message"] = sanitize_public_message(job["error_message"])
     return {
         "total": len(jobs),
         "allowed_job_types": [item.value for item in JobType],
@@ -571,17 +574,19 @@ def _verify_comparison_manifest(run_dir: Path) -> dict[str, Any]:
     """Verify SHA-256 inventory of a ``CMP-*`` directory (fail-closed)."""
     if not run_dir.is_dir() or run_dir.is_symlink():
         raise ValueError("Comparison run directory does not exist.")
-    manifest_path = run_dir / "comparison_manifest.json"
+    manifest_path = run_dir / "manifest.json"
+    if not manifest_path.is_file():
+        manifest_path = run_dir / "comparison_manifest.json"
     if not manifest_path.is_file() or manifest_path.is_symlink():
-        raise ValueError("comparison_manifest.json missing.")
+        raise ValueError("manifest.json / comparison_manifest.json missing.")
     manifest_bytes = manifest_path.read_bytes()
     manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
     manifest = json.loads(manifest_bytes.decode("utf-8"))
-    if manifest.get("status") != "PASS":
+    if manifest.get("status") not in {"PASS", "COMPLETED"}:
         raise ValueError(f"Comparison manifest status is not PASS ({manifest.get('status')!r}).")
 
-    # Verify every file listed in sha256_inventory / artifact_inventory if present
-    inventory = manifest.get("artifact_inventory") or manifest.get("files") or []
+    # Verify every file listed in inventory / artifact_inventory / files
+    inventory = manifest.get("inventory") or manifest.get("artifact_inventory") or manifest.get("files") or []
     if isinstance(inventory, dict) and "files" in inventory:
         inventory = inventory["files"]
     if not isinstance(inventory, list) or not inventory:
@@ -604,7 +609,7 @@ def _verify_comparison_manifest(run_dir: Path) -> dict[str, Any]:
     holdout_bal_acc: float | None = None
     prev_day_baseline_bal_acc: float | None = None
     holdout_window: str | None = None
-    for summary_name in ("comparison_summary.json", "summary.json"):
+    for summary_name in ("final_summary.json", "comparison_summary.json", "summary.json"):
         summary_file = run_dir / summary_name
         if summary_file.is_file() and not summary_file.is_symlink():
             try:
@@ -620,6 +625,16 @@ def _verify_comparison_manifest(run_dir: Path) -> dict[str, Any]:
                         ho = sdata["shared_project_holdout"]
                         if ho.get("target_start") and ho.get("target_end"):
                             holdout_window = f"{ho['target_start']}..{ho['target_end']}"
+                    if manifest.get("selected_model") is None and isinstance(sdata.get("reported_outcomes"), dict):
+                        ro = sdata["reported_outcomes"]
+                        if isinstance(ro.get("validation_selected_model"), dict):
+                            manifest["selected_model"] = ro["validation_selected_model"]
+                            if val_bal_acc is None:
+                                val_bal_acc = ro["validation_selected_model"].get("validation_balanced_accuracy")
+                            if holdout_bal_acc is None:
+                                holdout_bal_acc = ro["validation_selected_model"].get("test_balanced_accuracy")
+                    if manifest.get("ticker") is None and manifest.get("symbol") is None:
+                        manifest["symbol"] = sdata.get("symbol")
             except Exception:
                 pass
             break

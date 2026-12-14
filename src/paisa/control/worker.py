@@ -65,6 +65,14 @@ class JobCancelledError(RuntimeError):
     """Raised when a job is cancelled before promoting any output."""
 
 
+_LOCAL_PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/][^\s'\"<>]+|(?<!:)/[A-Za-z0-9._/-]+)")
+
+
+def sanitize_public_message(message: str) -> str:
+    """Strip local filesystem paths so job errors/logs never trip public-text guards."""
+    return _LOCAL_PATH_RE.sub("<path>", message)
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -272,7 +280,7 @@ class JobContext:
     staging_dir: Path
 
     def log(self, message: str, *, level: str = "INFO") -> None:
-        scrubbed = self.secrets.scrub_secrets(message)
+        scrubbed = sanitize_public_message(self.secrets.scrub_secrets(message))
         self.store.append_job_log(self.job["job_id"], level=level, message=scrubbed)
 
     def is_cancel_requested(self) -> bool:
@@ -630,94 +638,98 @@ def _default_refresh_news_handler(
 
     settings = ctx.store.get_settings()
     news_sources = dict(settings.get("news_sources") or {"gdelt": True, "dawn_rss": False})
-    staged_db = ctx.staging_dir / "paisa_news_staged.sqlite3"
+    # Stage temp SQLite in news_db_path.parent so os.replace never hits EXDEV across mounts.
+    staged_db = news_db_path.parent / f".staging-{ctx.job['job_id']}.sqlite3"
     if news_db_path.is_file():
         shutil.copy2(news_db_path, staged_db)
 
-    enabled_providers = [k for k, v in news_sources.items() if v]
-    ctx.log(f"Refreshing news database (sources={sorted(enabled_providers)})...")
-    if runner is not None:
-        runner(ctx, staged_db, news_sources)
-    else:
-        repo_root = Path(__file__).resolve().parents[3]
-        staged_out = ctx.staging_dir / "news_ingestion"
-        staged_out.mkdir(parents=True, exist_ok=True)
-        ran_any = False
-        if news_sources.get("gdelt", True):
-            gdelt_template = Path(
-                os.getenv(
-                    "PAISA_NEWS_GDELT_CONFIG",
-                    str(repo_root / "configs" / "news" / "gdelt_ogdc_history.example.json"),
+    try:
+        enabled_providers = [k for k, v in news_sources.items() if v]
+        ctx.log(f"Refreshing news database (sources={sorted(enabled_providers)})...")
+        if runner is not None:
+            runner(ctx, staged_db, news_sources)
+        else:
+            repo_root = Path(__file__).resolve().parents[3]
+            staged_out = ctx.staging_dir / "news_ingestion"
+            staged_out.mkdir(parents=True, exist_ok=True)
+            ran_any = False
+            if news_sources.get("gdelt", True):
+                gdelt_template = Path(
+                    os.getenv(
+                        "PAISA_NEWS_GDELT_CONFIG",
+                        str(repo_root / "configs" / "news" / "gdelt_ogdc_history.example.json"),
+                    )
                 )
-            )
-            gdelt_cfg = ctx.staging_dir / "gdelt_rolling_config.json"
-            tpl = json.loads(gdelt_template.read_text(encoding="utf-8"))
-            now_utc = datetime.now(timezone.utc)
-            start_utc = now_utc - timedelta(days=7)
-            tpl["query"] = (
-                "Pakistan (OGDC OR OGDCL OR petroleum OR oil OR PSX) sourcelang:english"
-            )
-            tpl["minimum_interval_seconds"] = 6
-            tpl["backoff_initial_seconds"] = 6
-            tpl["max_retries"] = 4
-            tpl["max_requests_per_run"] = 8
-            tpl["windows"] = [
-                {
-                    "window_id": f"pk-energy-rolling-7d-{now_utc.strftime('%Y-%m-%d')}",
-                    "start_datetime": start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "end_datetime": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "enabled": True,
-                }
-            ]
-            gdelt_cfg.write_text(json.dumps(tpl, indent=2), encoding="utf-8")
-            argv = build_refresh_news_argv(
-                repo_root=repo_root,
-                provider="gdelt-doc",
-                config_path=gdelt_cfg,
-                output_dir=staged_out,
-                database_path=staged_db,
-                storage_root=ctx.staging_dir,
-            )
-            argv.append("--allow-partial")
-            _run_fixed_script(ctx, argv)
-            ran_any = True
-        if news_sources.get("dawn_rss", False):
-            rss_cfg = Path(
-                os.getenv(
-                    "PAISA_NEWS_RSS_CONFIG",
-                    str(repo_root / "configs" / "news" / "ogdc_sources.example.json"),
+                gdelt_cfg = ctx.staging_dir / "gdelt_rolling_config.json"
+                tpl = json.loads(gdelt_template.read_text(encoding="utf-8"))
+                now_utc = datetime.now(timezone.utc)
+                start_utc = now_utc - timedelta(days=7)
+                tpl["query"] = (
+                    "Pakistan (OGDC OR OGDCL OR petroleum OR oil OR PSX) sourcelang:english"
                 )
-            )
-            _run_fixed_script(
-                ctx,
-                build_refresh_news_argv(
+                tpl["minimum_interval_seconds"] = 6
+                tpl["backoff_initial_seconds"] = 6
+                tpl["max_retries"] = 4
+                tpl["max_requests_per_run"] = 8
+                tpl["windows"] = [
+                    {
+                        "window_id": f"pk-energy-rolling-7d-{now_utc.strftime('%Y-%m-%d')}",
+                        "start_datetime": start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "end_datetime": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "enabled": True,
+                    }
+                ]
+                gdelt_cfg.write_text(json.dumps(tpl, indent=2), encoding="utf-8")
+                argv = build_refresh_news_argv(
                     repo_root=repo_root,
-                    provider="rss",
-                    config_path=rss_cfg,
+                    provider="gdelt-doc",
+                    config_path=gdelt_cfg,
                     output_dir=staged_out,
                     database_path=staged_db,
-                    storage_root=ctx.staging_dir,
-                ),
-            )
-            ran_any = True
-        if not ran_any:
-            raise RuntimeError("No news sources are enabled in settings.")
+                    storage_root=news_db_path.parent,
+                )
+                argv.append("--allow-partial")
+                _run_fixed_script(ctx, argv)
+                ran_any = True
+            if news_sources.get("dawn_rss", False):
+                rss_cfg = Path(
+                    os.getenv(
+                        "PAISA_NEWS_RSS_CONFIG",
+                        str(repo_root / "configs" / "news" / "ogdc_sources.example.json"),
+                    )
+                )
+                _run_fixed_script(
+                    ctx,
+                    build_refresh_news_argv(
+                        repo_root=repo_root,
+                        provider="rss",
+                        config_path=rss_cfg,
+                        output_dir=staged_out,
+                        database_path=staged_db,
+                        storage_root=news_db_path.parent,
+                    ),
+                )
+                ran_any = True
+            if not ran_any:
+                raise RuntimeError("No news sources are enabled in settings.")
 
-    if ctx.is_cancel_requested():
-        raise JobCancelledError("Job cancelled before promoting staged news database.")
-    if not staged_db.is_file():
-        raise PackPromotionError("News refresh did not produce a staged SQLite database.")
+        if ctx.is_cancel_requested():
+            raise JobCancelledError("Job cancelled before promoting staged news database.")
+        if not staged_db.is_file():
+            raise PackPromotionError("News refresh did not produce a staged SQLite database.")
 
-    # Verify SQLite integrity before atomic swap
-    conn = sqlite3.connect(str(staged_db))
-    try:
-        check = conn.execute("PRAGMA integrity_check;").fetchone()
+        # Verify SQLite integrity before atomic swap
+        conn = sqlite3.connect(str(staged_db))
+        try:
+            check = conn.execute("PRAGMA integrity_check;").fetchone()
+        finally:
+            conn.close()
+        if check is None or str(check[0]).lower() != "ok":
+            raise PackPromotionError(f"Staged news database failed SQLite integrity_check: {check}")
+
+        os.replace(staged_db, news_db_path)
     finally:
-        conn.close()
-    if check is None or str(check[0]).lower() != "ok":
-        raise PackPromotionError(f"Staged news database failed SQLite integrity_check: {check}")
-
-    os.replace(staged_db, news_db_path)
+        staged_db.unlink(missing_ok=True)
     ctx.log("Verified and promoted updated news database.")
     return {"news_db": news_db_path.name, "sources": news_sources}
 
@@ -967,11 +979,11 @@ class JobWorker:
             ctx.log(f"Completed job {job_id} successfully.")
             return self.store.complete_job(job_id, status="succeeded", summary=summary)
         except JobCancelledError as exc:
-            msg = self.secrets.scrub_secrets(str(exc))
+            msg = sanitize_public_message(self.secrets.scrub_secrets(str(exc)))
             ctx.log(msg, level="WARNING")
             return self.store.complete_job(job_id, status="cancelled", error_message=msg)
         except Exception as exc:
-            err = self.secrets.scrub_secrets(str(exc))
+            err = sanitize_public_message(self.secrets.scrub_secrets(str(exc)))
             ctx.log(f"Job failed: {err}", level="ERROR")
             return self.store.complete_job(job_id, status="failed", error_message=err)
         finally:

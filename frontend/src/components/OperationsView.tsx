@@ -498,9 +498,10 @@ export function OperationsView({
             <p className="eyebrow">Explicit manual promotion</p>
             <h2>Candidate Comparison Runs</h2>
             <p style={{ fontSize: "0.88rem", color: "#5b635e", marginTop: 0 }}>
-              Retrains never silently change the active model. Inspect a verified
-              candidate below and click <strong>Promote to Active</strong> to
-              switch and rebuild the next-session forecast pack.
+              Retrains never silently change the active model. Compare the active
+              run and any verified candidate side-by-side on the same recent
+              holdout window against the previous-day direction baseline before
+              clicking <strong>Promote to Active</strong>.
             </p>
             {runsList && runsList.runs.length > 0 ? (
               <div className="table-wrap">
@@ -508,35 +509,51 @@ export function OperationsView({
                   <thead>
                     <tr>
                       <th>Comparison Run ID</th>
-                      <th>Ticker</th>
+                      <th>Selected Model</th>
+                      <th>Holdout Window</th>
+                      <th className="num">Val Bal Acc</th>
+                      <th className="num">Holdout Bal Acc</th>
+                      <th className="num">Prev-Day Baseline</th>
                       <th>Integrity</th>
                       <th>State</th>
                       <th>Action</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {runsList.runs.map((run) => (
-                      <tr key={run.run_id}>
-                        <td><code>{run.run_id}</code></td>
-                        <td>{run.ticker ?? "—"}</td>
-                        <td>{run.verified ? "PASS (SHA-256)" : `FAILED: ${run.error ?? "error"}`}</td>
-                        <td><strong>{run.is_active ? "Active" : "Candidate"}</strong></td>
-                        <td>
-                          {run.is_active ? (
-                            "Currently active"
-                          ) : (
-                            <button
-                              type="button"
-                              className="button button-primary"
-                              disabled={busy || !run.verified}
-                              onClick={() => void handlePromoteRun(run.run_id)}
-                            >
-                              Promote to Active
-                            </button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                    {runsList.runs.map((run) => {
+                      const selModel =
+                        run.selected_model && typeof run.selected_model.variant_id === "string"
+                          ? run.selected_model.variant_id
+                          : "—";
+                      const fmtPct = (v: number | null | undefined) =>
+                        typeof v === "number" ? `${(v * 100).toFixed(2)}%` : "—";
+                      return (
+                        <tr key={run.run_id}>
+                          <td><code>{run.run_id}</code></td>
+                          <td>{selModel}</td>
+                          <td>{run.holdout_window ?? "—"}</td>
+                          <td className="num">{fmtPct(run.val_balanced_accuracy)}</td>
+                          <td className="num">{fmtPct(run.holdout_balanced_accuracy)}</td>
+                          <td className="num">{fmtPct(run.prev_day_baseline_bal_acc)}</td>
+                          <td>{run.verified ? "PASS (SHA-256)" : `FAILED: ${run.error ?? "error"}`}</td>
+                          <td><strong>{run.is_active ? "Active" : "Candidate"}</strong></td>
+                          <td>
+                            {run.is_active ? (
+                              "Currently active"
+                            ) : (
+                              <button
+                                type="button"
+                                className="button button-primary"
+                                disabled={busy || !run.verified}
+                                onClick={() => void handlePromoteRun(run.run_id)}
+                              >
+                                Promote to Active
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

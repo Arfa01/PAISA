@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import sqlite3
@@ -25,6 +26,11 @@ from paisa.control.worker import (
     _default_refresh_news_handler,
     _default_refresh_prices_and_forecast_handler,
     _default_run_comparison_and_shap_handler,
+    build_lstm_experiments_argv,
+    build_refresh_news_argv,
+    build_tree_shap_argv,
+    build_unified_comparison_argv,
+    build_vertical_slice_argv,
 )
 
 
@@ -303,3 +309,92 @@ def test_rebuild_experiment_pack_handler_verifies_before_promote(tmp_path: Path)
     res = worker.run_once()
     assert res is not None and res["status"] == "failed"
     assert not (runs_root / "experiment_comparisons" / "EXP-20261214-210000-bad").exists()
+
+
+def _load_script_module(script_path: Path, name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_all_job_argv_builders_parse_with_real_script_argparse(tmp_path: Path) -> None:
+    """Parse every generated job argv with each real script's argparse parser."""
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # 1) run_news_pipeline.py
+    news_mod = _load_script_module(repo_root / "scripts" / "run_news_pipeline.py", "_news_cli")
+    news_argv = build_refresh_news_argv(
+        repo_root=repo_root,
+        provider="gdelt-doc",
+        config_path=repo_root / "configs" / "news" / "gdelt_ogdc_history.example.json",
+        output_dir=tmp_path / "news_out",
+        database_path=tmp_path / "news.sqlite3",
+        storage_root=tmp_path,
+    )
+    news_args = news_mod.build_parser().parse_args(news_argv[1:])
+    assert news_args.provider == "gdelt-doc"
+    assert news_args.database == str(tmp_path / "news.sqlite3")
+    assert news_args.allow_external_storage is True
+
+    # 2) run_ogdc_vertical_slice.py
+    vsl_mod = _load_script_module(repo_root / "scripts" / "run_ogdc_vertical_slice.py", "_vsl_cli")
+    vsl_argv = build_vertical_slice_argv(
+        repo_root=repo_root,
+        output_dir=tmp_path / "vsl",
+        model_output_dir=tmp_path / "mtr",
+        run_id="VSL-20261214-120000-OGDC",
+    )
+    vsl_args = vsl_mod.parse_args(vsl_argv[1:])
+    assert vsl_args.live_provider == "pypsx-api"
+    assert vsl_args.run_id == "VSL-20261214-120000-OGDC"
+
+    # 3) run_lstm_price_only_experiments.py
+    lstm_mod = _load_script_module(
+        repo_root / "scripts" / "run_lstm_price_only_experiments.py", "_lstm_cli"
+    )
+    lstm_argv = build_lstm_experiments_argv(
+        repo_root=repo_root,
+        prices_csv=tmp_path / "prices.csv",
+        output_dir=tmp_path / "lstm",
+        run_id="LSTM-20261214-120000-OGDC",
+        baseline_training_run=tmp_path / "mtr" / "MTR-1",
+        baseline_vertical_slice=tmp_path / "vsl" / "VSL-1",
+    )
+    lstm_args = lstm_mod.parse_args(lstm_argv[1:])
+    assert lstm_args.run_id == "LSTM-20261214-120000-OGDC"
+    assert lstm_args.no_zip is True
+
+    # 4) build_unified_price_model_comparison.py
+    cmp_mod = _load_script_module(
+        repo_root / "scripts" / "build_unified_price_model_comparison.py", "_cmp_cli"
+    )
+    cmp_argv = build_unified_comparison_argv(
+        repo_root=repo_root,
+        comparison_id="CMP-20261214-120000-OGDC",
+        output_dir=tmp_path / "cmp",
+        training_run=tmp_path / "mtr" / "MTR-1",
+        vertical_slice=tmp_path / "vsl" / "VSL-1",
+        lstm_run=tmp_path / "lstm" / "LSTM-1",
+    )
+    cmp_args = cmp_mod.parse_args(cmp_argv[1:])
+    assert cmp_args.comparison_id == "CMP-20261214-120000-OGDC"
+    assert cmp_args.no_zip is True
+
+    # 5) run_tree_shap_explainability.py
+    shap_mod = _load_script_module(
+        repo_root / "scripts" / "run_tree_shap_explainability.py", "_shap_cli"
+    )
+    shap_argv = build_tree_shap_argv(
+        repo_root=repo_root,
+        model_training_run=tmp_path / "mtr" / "MTR-1",
+        comparison_run=tmp_path / "cmp" / "CMP-1",
+        vertical_slice_run=tmp_path / "vsl" / "VSL-1",
+        output_dir=tmp_path / "xai",
+        run_id="XAI-20261214-120000-OGDC",
+        trusted_model_training_root=tmp_path / "mtr",
+    )
+    shap_args = shap_mod.parse_args(shap_argv[1:])
+    assert shap_args.run_id == "XAI-20261214-120000-OGDC"
+    assert shap_args.no_zip is True

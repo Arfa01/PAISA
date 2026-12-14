@@ -1,0 +1,13 @@
+# Optional NVIDIA GPU passthrough override for Windows 11 WSL2 / Linux RTX servers.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+# Omit this file for CPU-only fallback.
+
+services:
+  paisa-worker:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

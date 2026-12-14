@@ -437,6 +437,133 @@ def _default_refresh_prices_and_forecast_handler(
     return {"snapshots": snapshots, "forecast": forecast_summary}
 
 
+def build_refresh_news_argv(
+    *,
+    repo_root: Path,
+    provider: str,
+    config_path: Path,
+    output_dir: Path,
+    database_path: Path,
+    storage_root: Path,
+) -> list[str]:
+    return [
+        str(repo_root / "scripts" / "run_news_pipeline.py"),
+        "--provider",
+        provider,
+        "--config",
+        str(config_path),
+        "--output-dir",
+        str(output_dir),
+        "--database",
+        str(database_path),
+        "--storage-root",
+        str(storage_root),
+        "--allow-external-storage",
+    ]
+
+
+def build_vertical_slice_argv(
+    *,
+    repo_root: Path,
+    output_dir: Path,
+    model_output_dir: Path,
+    run_id: str,
+    live_provider: str = "pypsx-api",
+) -> list[str]:
+    return [
+        str(repo_root / "scripts" / "run_ogdc_vertical_slice.py"),
+        "--output-dir",
+        str(output_dir),
+        "--model-output-dir",
+        str(model_output_dir),
+        "--live-provider",
+        live_provider,
+        "--run-id",
+        run_id,
+    ]
+
+
+def build_lstm_experiments_argv(
+    *,
+    repo_root: Path,
+    prices_csv: Path,
+    output_dir: Path,
+    run_id: str,
+    baseline_training_run: Path,
+    baseline_vertical_slice: Path,
+    device: str = "auto",
+) -> list[str]:
+    return [
+        str(repo_root / "scripts" / "run_lstm_price_only_experiments.py"),
+        "--prices",
+        str(prices_csv),
+        "--output-dir",
+        str(output_dir),
+        "--run-id",
+        run_id,
+        "--baseline-training-run",
+        str(baseline_training_run),
+        "--baseline-vertical-slice",
+        str(baseline_vertical_slice),
+        "--device",
+        device,
+        "--no-zip",
+    ]
+
+
+def build_unified_comparison_argv(
+    *,
+    repo_root: Path,
+    comparison_id: str,
+    output_dir: Path,
+    training_run: Path,
+    vertical_slice: Path,
+    lstm_run: Path,
+) -> list[str]:
+    return [
+        str(repo_root / "scripts" / "build_unified_price_model_comparison.py"),
+        "--comparison-id",
+        comparison_id,
+        "--output-dir",
+        str(output_dir),
+        "--training-run",
+        str(training_run),
+        "--vertical-slice",
+        str(vertical_slice),
+        "--lstm-run",
+        str(lstm_run),
+        "--no-zip",
+    ]
+
+
+def build_tree_shap_argv(
+    *,
+    repo_root: Path,
+    model_training_run: Path,
+    comparison_run: Path,
+    vertical_slice_run: Path,
+    output_dir: Path,
+    run_id: str,
+    trusted_model_training_root: Path,
+) -> list[str]:
+    return [
+        str(repo_root / "scripts" / "run_tree_shap_explainability.py"),
+        "--model-training-run",
+        str(model_training_run),
+        "--comparison-run",
+        str(comparison_run),
+        "--vertical-slice-run",
+        str(vertical_slice_run),
+        "--output-dir",
+        str(output_dir),
+        "--run-id",
+        run_id,
+        "--trusted-model-training-root",
+        str(trusted_model_training_root),
+        "--no-zip",
+    ]
+
+
 def _default_refresh_news_handler(
     ctx: JobContext,
     *,
@@ -456,18 +583,55 @@ def _default_refresh_news_handler(
     if news_db_path.is_file():
         shutil.copy2(news_db_path, staged_db)
 
-    ctx.log(f"Refreshing news database (sources={sorted(k for k, v in news_sources.items() if v)})...")
+    enabled_providers = [k for k, v in news_sources.items() if v]
+    ctx.log(f"Refreshing news database (sources={sorted(enabled_providers)})...")
     if runner is not None:
         runner(ctx, staged_db, news_sources)
     else:
         repo_root = Path(__file__).resolve().parents[3]
-        script = repo_root / "scripts" / "run_news_pipeline.py"
-        if not script.is_file():
-            raise RuntimeError("scripts/run_news_pipeline.py not found.")
-        argv = [str(script), "--db-path", str(staged_db)]
-        if not news_sources.get("dawn_rss", False):
-            argv.append("--skip-dawn")
-        _run_fixed_script(ctx, argv)
+        staged_out = ctx.staging_dir / "news_ingestion"
+        staged_out.mkdir(parents=True, exist_ok=True)
+        ran_any = False
+        if news_sources.get("gdelt", True):
+            gdelt_cfg = Path(
+                os.getenv(
+                    "PAISA_NEWS_GDELT_CONFIG",
+                    str(repo_root / "configs" / "news" / "gdelt_ogdc_history.example.json"),
+                )
+            )
+            _run_fixed_script(
+                ctx,
+                build_refresh_news_argv(
+                    repo_root=repo_root,
+                    provider="gdelt-doc",
+                    config_path=gdelt_cfg,
+                    output_dir=staged_out,
+                    database_path=staged_db,
+                    storage_root=ctx.staging_dir,
+                ),
+            )
+            ran_any = True
+        if news_sources.get("dawn_rss", False):
+            rss_cfg = Path(
+                os.getenv(
+                    "PAISA_NEWS_RSS_CONFIG",
+                    str(repo_root / "configs" / "news" / "ogdc_sources.example.json"),
+                )
+            )
+            _run_fixed_script(
+                ctx,
+                build_refresh_news_argv(
+                    repo_root=repo_root,
+                    provider="rss",
+                    config_path=rss_cfg,
+                    output_dir=staged_out,
+                    database_path=staged_db,
+                    storage_root=ctx.staging_dir,
+                ),
+            )
+            ran_any = True
+        if not ran_any:
+            raise RuntimeError("No news sources are enabled in settings.")
 
     if ctx.is_cancel_requested():
         raise JobCancelledError("Job cancelled before promoting staged news database.")
@@ -499,32 +663,126 @@ def _default_run_comparison_and_shap_handler(
     *,
     runner: Callable[[JobContext, Path], Path] | None = None,
 ) -> dict[str, Any]:
-    """Run candidate comparison + SHAP into staging, verify SHA-256, promote as UNPROMOTED candidate."""
+    """Chain real retrain -> LSTM -> comparison -> SHAP into staging; promote as UNPROMOTED candidate."""
     staged_cmp_root = ctx.staging_dir / "model_comparisons"
     staged_cmp_root.mkdir(parents=True, exist_ok=True)
-    ctx.log("Running candidate model comparison & SHAP pipeline in staging...")
+    ctx.log("Running full candidate retrain, comparison, and SHAP pipeline in staging...")
 
     if runner is not None:
         staged_cmp_dir = runner(ctx, staged_cmp_root)
     else:
         repo_root = Path(__file__).resolve().parents[3]
-        script = repo_root / "scripts" / "build_unified_price_model_comparison.py"
-        if not script.is_file():
-            raise RuntimeError("scripts/build_unified_price_model_comparison.py not found.")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+        vsl_id = f"VSL-{stamp}-OGDC-candidate"
+        lstm_id = f"LSTM-{stamp}-OGDC-candidate"
+        cmp_id = f"CMP-{stamp}-OGDC-candidate"
+        xai_id = f"XAI-{stamp}-OGDC-candidate"
+
+        staged_vsl_root = ctx.staging_dir / "vertical_slice"
+        staged_mtr_root = ctx.staging_dir / "model_training"
+        staged_lstm_root = ctx.staging_dir / "lstm_experiments"
+        staged_xai_root = ctx.staging_dir / "explainability"
+        for d in (staged_vsl_root, staged_mtr_root, staged_lstm_root, staged_xai_root):
+            d.mkdir(parents=True, exist_ok=True)
+
+        extra_env: dict[str, str] = {}
+        key_id = ctx.secrets.get_secret_for_worker("pypsx_api_key_id")
+        secret_key = ctx.secrets.get_secret_for_worker(
+            "pypsx_api_secret_key"
+        ) or ctx.secrets.get_secret_for_worker("pypsx_api_key")
+        if key_id:
+            extra_env["PYPSX_API_KEY_ID"] = key_id
+        if secret_key:
+            extra_env["PYPSX_API_SECRET_KEY"] = secret_key
+
+        # Stage 1: Real PSX vertical slice + M-001..M-004 tree training
+        if ctx.is_cancel_requested():
+            raise JobCancelledError("Cancelled before vertical slice & tree training.")
         _run_fixed_script(
             ctx,
-            [
-                str(script),
-                "--output-root",
-                str(staged_cmp_root),
-            ],
+            build_vertical_slice_argv(
+                repo_root=repo_root,
+                output_dir=staged_vsl_root,
+                model_output_dir=staged_mtr_root,
+                run_id=vsl_id,
+            ),
+            extra_env=extra_env,
         )
-        candidates = sorted(
-            p for p in staged_cmp_root.iterdir() if p.is_dir() and p.name.startswith("CMP-")
+        staged_vsl_dir = staged_vsl_root / vsl_id
+        mtr_dirs = sorted(p for p in staged_mtr_root.iterdir() if p.is_dir())
+        if not mtr_dirs:
+            raise PackPromotionError("Vertical slice did not produce a model_training directory.")
+        staged_mtr_dir = mtr_dirs[-1]
+        vsl_prices = staged_vsl_dir / "data" / "psx_prices.csv"
+        if not vsl_prices.is_file():
+            csv_candidates = sorted(staged_vsl_dir.rglob("*.csv"))
+            if not csv_candidates:
+                raise PackPromotionError("Vertical slice did not produce a canonical prices CSV.")
+            vsl_prices = csv_candidates[0]
+
+        # Stage 2: M-005 & M-006 LSTM experiments
+        if ctx.is_cancel_requested():
+            raise JobCancelledError("Cancelled before LSTM training.")
+        _run_fixed_script(
+            ctx,
+            build_lstm_experiments_argv(
+                repo_root=repo_root,
+                prices_csv=vsl_prices,
+                output_dir=staged_lstm_root,
+                run_id=lstm_id,
+                baseline_training_run=staged_mtr_dir,
+                baseline_vertical_slice=staged_vsl_dir,
+            ),
         )
-        if not candidates:
-            raise PackPromotionError("Comparison pipeline did not produce a CMP-* directory.")
-        staged_cmp_dir = candidates[-1]
+        staged_lstm_dir = staged_lstm_root / lstm_id
+
+        # Stage 3: Unified 6-model comparison pack (CMP-*)
+        if ctx.is_cancel_requested():
+            raise JobCancelledError("Cancelled before unified comparison build.")
+        _run_fixed_script(
+            ctx,
+            build_unified_comparison_argv(
+                repo_root=repo_root,
+                comparison_id=cmp_id,
+                output_dir=staged_cmp_root,
+                training_run=staged_mtr_dir,
+                vertical_slice=staged_vsl_dir,
+                lstm_run=staged_lstm_dir,
+            ),
+        )
+        staged_cmp_dir = staged_cmp_root / cmp_id
+
+        # Stage 4: Tree SHAP explainability pack (XAI-*)
+        if ctx.is_cancel_requested():
+            raise JobCancelledError("Cancelled before SHAP explainability build.")
+        _run_fixed_script(
+            ctx,
+            build_tree_shap_argv(
+                repo_root=repo_root,
+                model_training_run=staged_mtr_dir,
+                comparison_run=staged_cmp_dir,
+                vertical_slice_run=staged_vsl_dir,
+                output_dir=staged_xai_root,
+                run_id=xai_id,
+                trusted_model_training_root=staged_mtr_root,
+            ),
+        )
+        staged_xai_dir = staged_xai_root / xai_id
+
+        # Promote supporting artifacts before candidate CMP-*
+        for src_dir, target_sub in (
+            (staged_mtr_dir, "model_training"),
+            (staged_vsl_dir, "vertical_slice"),
+            (staged_lstm_dir, "lstm_experiments"),
+            (staged_xai_dir, "explainability"),
+        ):
+            if src_dir.is_dir():
+                promote_verified_pack(
+                    staged_pack_dir=src_dir,
+                    target_root=ctx.runs_root / target_sub,
+                    verifier=lambda _p: None,
+                    cancel_check=ctx.is_cancel_requested,
+                )
 
     promoted = promote_verified_pack(
         staged_pack_dir=staged_cmp_dir,

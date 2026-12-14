@@ -1,0 +1,79 @@
+# Host-neutral Docker Compose stack for PAISA (Windows 11 WSL2 or Linux).
+# Publishes NO host ports by default (traffic enters via cloudflared tunnel).
+# For local loopback verification, layer: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
+# For NVIDIA GPU retraining/FinBERT (RTX 2060 12GB), layer: -f docker-compose.gpu.yml
+
+services:
+  paisa-api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.api
+    restart: unless-stopped
+    environment:
+      PAISA_AUTH_ENABLED: "${PAISA_AUTH_ENABLED:-true}"
+      PAISA_COOKIE_SECURE: "${PAISA_COOKIE_SECURE:-true}"
+      PAISA_COOKIE_PATH: "${PAISA_COOKIE_PATH:-/admindashboard}"
+      PAISA_TRUST_PROXY: "${PAISA_TRUST_PROXY:-true}"
+      PAISA_ADMIN_USERNAME: "${PAISA_ADMIN_USERNAME:-admin}"
+      PAISA_ADMIN_PASSWORD_HASH: "${PAISA_ADMIN_PASSWORD_HASH:?Set PAISA_ADMIN_PASSWORD_HASH in .env}"
+      PAISA_SESSION_SECRET: "${PAISA_SESSION_SECRET:?Set PAISA_SESSION_SECRET in .env}"
+      PAISA_SECRETS_MASTER_KEY: "${PAISA_SECRETS_MASTER_KEY:?Set PAISA_SECRETS_MASTER_KEY in .env}"
+      PAISA_CONTROL_DB: "/state/control.sqlite3"
+      PAISA_SECRETS_FILE: "/state/secrets.enc"
+      PAISA_DATA_DIR: "/v0/data"
+      PAISA_MODEL_DIR: "/v0/models"
+      PAISA_NEWS_DB: "/news/paisa_news_scored.sqlite3"
+      PAISA_VERTICAL_SLICE_ROOT: "/runs/vertical_slice"
+      PAISA_MODEL_TRAINING_ROOT: "/runs/model_training"
+      PAISA_UNIFIED_COMPARISON_ROOT: "/runs/model_comparisons"
+      PAISA_EXPLAINABILITY_ROOT: "/runs/explainability"
+      PAISA_EXPERIMENT_COMPARISONS_ROOT: "/runs/experiment_comparisons"
+      PAISA_FORECAST_ROOT: "/runs/forecasts"
+    volumes:
+      - "${PAISA_RUNS_DIR:?Set PAISA_RUNS_DIR in .env}:/runs:ro"
+      - "${PAISA_V0_DIR:?Set PAISA_V0_DIR in .env}:/v0:ro"
+      - "${PAISA_NEWS_DIR:?Set PAISA_NEWS_DIR in .env}:/news:ro"
+      - "${PAISA_STATE_DIR:-./state}:/state:rw"
+
+  paisa-worker:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.api
+    restart: unless-stopped
+    command: ["python", "scripts/run_control_worker.py", "--runs-root", "/runs", "--poll-seconds", "2"]
+    environment:
+      PAISA_SECRETS_MASTER_KEY: "${PAISA_SECRETS_MASTER_KEY:?Set PAISA_SECRETS_MASTER_KEY in .env}"
+      PAISA_CONTROL_DB: "/state/control.sqlite3"
+      PAISA_SECRETS_FILE: "/state/secrets.enc"
+      PAISA_NEWS_DB: "/news/paisa_news_scored.sqlite3"
+      PAISA_UNIFIED_COMPARISON_ROOT: "/runs/model_comparisons"
+      PAISA_MODEL_TRAINING_ROOT: "/runs/model_training"
+      PAISA_EXPERIMENT_SOURCE_DIR: "${PAISA_EXPERIMENT_SOURCE_DIR:-/runs/sentiment_experiment}"
+    volumes:
+      - "${PAISA_RUNS_DIR:?Set PAISA_RUNS_DIR in .env}:/runs:rw"
+      - "${PAISA_V0_DIR:?Set PAISA_V0_DIR in .env}:/v0:ro"
+      - "${PAISA_NEWS_DIR:?Set PAISA_NEWS_DIR in .env}:/news:rw"
+      - "${PAISA_STATE_DIR:-./state}:/state:rw"
+    depends_on:
+      - paisa-api
+
+  paisa-web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.frontend
+      args:
+        VITE_BASE_PATH: "${PAISA_BASE_PATH:-/admindashboard}/"
+    restart: unless-stopped
+    environment:
+      PAISA_BASE_PATH: "${PAISA_BASE_PATH:-/admindashboard}"
+    depends_on:
+      - paisa-api
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env}"
+    depends_on:
+      - paisa-web

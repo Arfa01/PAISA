@@ -599,6 +599,31 @@ def _verify_comparison_manifest(run_dir: Path) -> dict[str, Any]:
         if actual_sha != str(item["sha256"]):
             raise ValueError(f"SHA-256 mismatch for {rel}")
 
+    # Extract optional comparison metrics for side-by-side Promote review vs previous-day baseline
+    val_bal_acc: float | None = None
+    holdout_bal_acc: float | None = None
+    prev_day_baseline_bal_acc: float | None = None
+    holdout_window: str | None = None
+    for summary_name in ("comparison_summary.json", "summary.json"):
+        summary_file = run_dir / summary_name
+        if summary_file.is_file() and not summary_file.is_symlink():
+            try:
+                sdata = json.loads(summary_file.read_text(encoding="utf-8"))
+                if isinstance(sdata, dict):
+                    val_bal_acc = sdata.get("val_bal_acc") or sdata.get("validation_balanced_accuracy")
+                    holdout_bal_acc = sdata.get("holdout_bal_acc") or sdata.get("test_balanced_accuracy")
+                    prev_day_baseline_bal_acc = sdata.get("prev_day_baseline_bal_acc") or sdata.get(
+                        "previous_day_baseline_bal_acc"
+                    )
+                    holdout_window = sdata.get("holdout_window")
+                    if holdout_window is None and isinstance(sdata.get("shared_project_holdout"), dict):
+                        ho = sdata["shared_project_holdout"]
+                        if ho.get("target_start") and ho.get("target_end"):
+                            holdout_window = f"{ho['target_start']}..{ho['target_end']}"
+            except Exception:
+                pass
+            break
+
     return {
         "run_id": run_dir.name,
         "manifest_sha256": manifest_sha256,
@@ -606,6 +631,14 @@ def _verify_comparison_manifest(run_dir: Path) -> dict[str, Any]:
         "created_at_utc": manifest.get("created_at_utc") or manifest.get("completed_at_utc"),
         "ticker": manifest.get("ticker") or manifest.get("symbol"),
         "selected_model": manifest.get("selected_model"),
+        "holdout_window": holdout_window,
+        "val_balanced_accuracy": float(val_bal_acc) if isinstance(val_bal_acc, (int, float)) else None,
+        "holdout_balanced_accuracy": float(holdout_bal_acc)
+        if isinstance(holdout_bal_acc, (int, float))
+        else None,
+        "prev_day_baseline_bal_acc": float(prev_day_baseline_bal_acc)
+        if isinstance(prev_day_baseline_bal_acc, (int, float))
+        else None,
     }
 
 
@@ -646,6 +679,10 @@ def list_admin_comparison_runs(
                         "created_at_utc": None,
                         "ticker": None,
                         "selected_model": None,
+                        "holdout_window": None,
+                        "val_balanced_accuracy": None,
+                        "holdout_balanced_accuracy": None,
+                        "prev_day_baseline_bal_acc": None,
                         "verified": False,
                         "is_active": child.name == active_id,
                         "error": str(exc),

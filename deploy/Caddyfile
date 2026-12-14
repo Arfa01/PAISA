@@ -1,0 +1,26 @@
+{
+	auto_https off
+}
+
+:8080 {
+	# Redirect bare root to the configured dashboard base path
+	redir / {$PAISA_BASE_PATH:/admindashboard}/ 302
+	redir {$PAISA_BASE_PATH:/admindashboard} {$PAISA_BASE_PATH:/admindashboard}/ 302
+
+	handle_path {$PAISA_BASE_PATH:/admindashboard}/* {
+		@backend path /api/* /health /stocks /predict /news/*
+		handle @backend {
+			reverse_proxy paisa-api:8000
+		}
+		handle {
+			root * /srv/frontend
+			try_files {path} /index.html
+			file_server
+		}
+	}
+
+	# Internal health check for Docker / tunnel probes
+	handle /health {
+		reverse_proxy paisa-api:8000
+	}
+}

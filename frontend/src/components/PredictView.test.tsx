@@ -261,6 +261,52 @@ describe("PredictView (Task 8 next-session forecast + evaluated past sessions)",
     expect(screen.queryByTestId("predicted-direction")).not.toBeInTheDocument();
   });
 
+  it("warns when the forecast was built from synthetic sample prices", async () => {
+    const getSelectedPrediction = vi
+      .fn()
+      .mockResolvedValue(makeSelectedPrediction({ data_provider: "sample" }));
+    render(<PredictView client={makeClient(getSelectedPrediction)} />);
+    expect(await screen.findByText(/synthetic sample prices/)).toBeInTheDocument();
+  });
+
+  it("shows recent news with the not-a-model-input note", async () => {
+    const news = makeNews({
+      count: 1,
+      linked_count: 1,
+      sentiment_counts: { negative: 1, neutral: 0, positive: 0, unscored: 0 },
+      articles: [
+        {
+          article_id: "A1",
+          title: "OGDC reports new gas discovery",
+          source_name: "Dawn",
+          url: "https://example.com/a1",
+          published_at: "2026-12-01T05:00:00Z",
+          linked_to_ticker: true,
+          sentiment: { label: "negative", probability: 0.7, negative: 0.7, neutral: 0.2, positive: 0.1 },
+        },
+      ],
+      note: "News sentiment is shown for context only. It is not yet an input to the prediction model.",
+    });
+    const getNews = vi.fn().mockResolvedValue(news);
+    const getSelectedPrediction = vi.fn().mockResolvedValue(makeSelectedPrediction());
+    render(<PredictView client={makeClient(getSelectedPrediction, getNews)} />);
+    const link = await screen.findByRole("link", { name: "OGDC reports new gas discovery" });
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(screen.getByText("Negative 70%")).toBeInTheDocument();
+    expect(screen.getByText(/not yet an input to the prediction model/)).toBeInTheDocument();
+    expect(getNews).toHaveBeenCalledWith("OGDC", 15, expect.any(AbortSignal));
+  });
+
+  it("keeps the forecast visible when news fails", async () => {
+    const getNews = vi
+      .fn()
+      .mockRejectedValue(new ApiError("The requested PAISA result was not found.", "http", 404));
+    const getSelectedPrediction = vi.fn().mockResolvedValue(makeSelectedPrediction());
+    render(<PredictView client={makeClient(getSelectedPrediction, getNews)} />);
+    expect(await screen.findByText(/News is unavailable/)).toBeInTheDocument();
+    expect(screen.getByTestId("predicted-direction")).toHaveTextContent("Up");
+  });
+
   it("validates selectedPredictionSchema and newsSchema", () => {
     expect(selectedPredictionSchema.safeParse(makeSelectedPrediction()).success).toBe(true);
     expect(

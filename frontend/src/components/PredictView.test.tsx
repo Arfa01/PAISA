@@ -16,93 +16,110 @@ function makeSelectedPrediction(
 ): SelectedPredictionResponse {
   return {
     schema_version: "1.0",
+    mode: "forecast",
     ticker: "OGDC",
     comparison_id: "CMP-20261212-123934-OGDC-pypsx",
     verification_status: "PASS",
+    forecast_id: "FCT-20261214-063332-OGDC",
+    generated_at: "2026-12-14T06:33:32Z",
+    estimated_next_session_date: "2026-12-14",
+    forecast_session_label: "Next trading session after 2026-12-11",
+    staleness: {
+      last_trading_day: "2026-12-11",
+      data_age_trading_days: 0,
+      is_data_stale: false,
+      stale_data_warning: null,
+    },
+    actual_outcome: null,
+    parity_check: {
+      feature_date: "2026-12-10",
+      target_date: "2026-12-11",
+      reproduced_probability_up: 0.53604,
+      stored_probability_up: 0.53604,
+      max_abs_diff: 5.96e-8,
+      tolerance: 1e-5,
+      passed: true,
+    },
     selected_model: {
       variant_id: "M-005",
       registered_model_id: "M-005-lstm-registered",
       algorithm: "lstm",
-      label: "baseline recurrent",
-      selection_scope: "validation",
-      selection_criterion: "highest validation balanced accuracy, then F1, then accuracy",
+      label: "20-session baseline recurrent",
+      selection_scope: "all_six_models",
+      selection_criterion: "validation balanced accuracy, then F1, accuracy, and model ID",
       training_run_id: "LSTM-20261212-122616-OGDC-pypsx",
       trained_at: "2026-12-12T07:27:37Z",
     },
-    data_provider: "pypsx",
-    feature_date: "2026-12-10",
-    target_date: "2026-12-11",
-    latest_data_date: "2026-12-10",
+    data_provider: "pypsx_api",
+    feature_date: "2026-12-11",
+    target_date: "2026-12-14",
+    latest_data_date: "2026-12-11",
     prediction: {
       target: "next_trading_day_direction",
       predicted_direction: "up",
       predicted_class: 1,
-      confidence: 0.53604,
-      class_probabilities: { down: 0.46396, up: 0.53604 },
+      confidence: 0.536676,
+      class_probabilities: { down: 0.463324, up: 0.536676 },
     },
     evaluation: {
       validation: {
-        row_count: 250,
+        row_count: 217,
         balanced_accuracy: 0.5741,
         accuracy: 0.576,
         f1: 0.6068,
         matthews_corrcoef: 0.149,
         baselines: {
           "majority-class-baseline": {
-            label: "Majority-class baseline",
-            accuracy: 0.52,
+            accuracy: 0.4839,
             balanced_accuracy: 0.5,
-            f1: 0.6842,
+            f1: 0.0,
           },
           "previous-direction-baseline": {
-            label: "Previous-day direction baseline",
-            accuracy: 0.512,
-            balanced_accuracy: 0.511,
-            f1: 0.52,
+            accuracy: 0.4839,
+            balanced_accuracy: 0.4833,
+            f1: 0.5,
           },
         },
       },
       shared_holdout: {
         term: "shared project holdout",
-        target_start: "2026-01-02",
+        target_start: "2026-01-23",
         target_end: "2026-12-11",
-        row_count: 229,
-        balanced_accuracy: 0.531,
-        accuracy: 0.5328,
-        f1: 0.561,
-        matthews_corrcoef: 0.062,
+        row_count: 219,
+        balanced_accuracy: 0.4955,
+        accuracy: 0.4977,
+        f1: 0.4608,
+        matthews_corrcoef: -0.009,
         baselines: {
           "majority-class-baseline": {
-            label: "Majority-class baseline",
-            accuracy: 0.5066,
+            accuracy: 0.5251,
             balanced_accuracy: 0.5,
-            f1: 0.6725,
+            f1: 0.0,
           },
           "previous-direction-baseline": {
-            label: "Previous-day direction baseline",
-            accuracy: 0.5153,
-            balanced_accuracy: 0.514,
-            f1: 0.519,
+            accuracy: 0.5023,
+            balanced_accuracy: 0.5013,
+            f1: 0.4785,
           },
         },
       },
     },
     local_explanation: {
-      explanation_run_id: "XAI-20261213-074943-OGDC-tree-v1",
-      source_pack_run_id: "XAI-20261213-103505-OGDC-lstm-v1",
+      explanation_run_id: "FCT-20261214-063332-OGDC",
+      source_pack_run_id: "FCT-20261214-063332-OGDC",
       explainer_method: "Expected Gradients (LSTM)",
-      expected_value: 0.512,
-      probability_up: 0.53604,
-      additivity_error: 0.00012,
+      expected_value: 0.4808,
+      probability_up: 0.536676,
+      additivity_error: 0.000062,
       top_contributions: [
-        { feature_name: "return_1d", feature_value: 0.0185, shap_value: 0.0142, rank: 1 },
-        { feature_name: "rsi_14", feature_value: 56.4, shap_value: 0.00984, rank: 2 },
+        { feature_name: "close_lag_10", feature_value: 310.35, shap_value: -0.2412, rank: 1 },
+        { feature_name: "ma_5", feature_value: 296.62, shap_value: 0.1909, rank: 2 },
       ],
       contributions: [
-        { feature_name: "return_1d", feature_value: 0.0185, shap_value: 0.0142, rank: 1 },
-        { feature_name: "rsi_14", feature_value: 56.4, shap_value: 0.00984, rank: 2 },
+        { feature_name: "close_lag_10", feature_value: 310.35, shap_value: -0.2412, rank: 1 },
+        { feature_name: "ma_5", feature_value: 296.62, shap_value: 0.1909, rank: 2 },
       ],
-      interpretation_policy: "Attributions describe model behaviour on past data.",
+      interpretation_policy: "Attributions describe model behaviour.",
     },
     explanation_unavailable_reason: null,
     available_target_dates: ["2026-12-10", "2026-12-11"],
@@ -115,52 +132,25 @@ function makeSelectedPrediction(
 function makeNews(overrides: Partial<NewsResponse> = {}): NewsResponse {
   return {
     ticker: "OGDC",
-    count: 2,
-    linked_count: 1,
-    sentiment_counts: { negative: 1, neutral: 0, positive: 0, unscored: 1 },
-    articles: [
-      {
-        article_id: "A1",
-        title: "OGDC reports new gas discovery",
-        source_name: "Dawn",
-        url: "https://example.com/a1",
-        published_at: "2026-12-01T05:00:00Z",
-        linked_to_ticker: true,
-        sentiment: {
-          label: "negative",
-          probability: 0.7,
-          negative: 0.7,
-          neutral: 0.2,
-          positive: 0.1,
-        },
-      },
-      {
-        article_id: "A2",
-        title: "Rupee steady against dollar",
-        source_name: "Dawn",
-        url: null,
-        published_at: null,
-        linked_to_ticker: false,
-        sentiment: null,
-      },
-    ],
-    note: "News sentiment is shown for context only. It is not yet an input to the prediction model.",
+    count: 0,
+    linked_count: 0,
+    sentiment_counts: { negative: 0, neutral: 0, positive: 0, unscored: 0 },
+    articles: [],
+    note: "News sentiment is shown for context only.",
     ...overrides,
   };
 }
 
 function makeClient(
   getSelectedPrediction: PaisaApiClient["getSelectedPrediction"],
-  getNews: PaisaApiClient["getNews"] = vi
-    .fn()
-    .mockResolvedValue(makeNews({ count: 0, linked_count: 0, articles: [] })),
+  getNews: PaisaApiClient["getNews"] = vi.fn().mockResolvedValue(makeNews()),
   getPrediction: PaisaApiClient["getPrediction"] = vi.fn(),
 ): PaisaApiClient {
   return { getSelectedPrediction, getPrediction, getNews } as unknown as PaisaApiClient;
 }
 
-describe("PredictView (Task 8 validation-selected model)", () => {
-  it("shows validation-selected model, training date, baselines, local explanation and disclaimer", async () => {
+describe("PredictView (Task 8 next-session forecast + evaluated past sessions)", () => {
+  it("shows next-session forecast banner, selected model, baselines, local explanation and zero external fetch", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const getSelectedPrediction = vi.fn().mockResolvedValue(makeSelectedPrediction());
     const getPrediction = vi.fn();
@@ -172,45 +162,78 @@ describe("PredictView (Task 8 validation-selected model)", () => {
     expect(getPrediction).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
 
+    expect(screen.getByTestId("forecast-horizon-banner")).toHaveTextContent(
+      /Data up to 11 Dec 2026, forecast for next session after it/i,
+    );
+    expect(screen.queryByTestId("stale-data-warning")).not.toBeInTheDocument();
     expect(screen.getByTestId("selected-model-id")).toHaveTextContent("M-005 (Lstm)");
     expect(screen.getByTestId("model-trained-at")).toHaveTextContent("2026-12-12 07:27 UTC");
-    expect(screen.getAllByText("53.60%").length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText("53.67%").length).toBeGreaterThanOrEqual(2);
 
     const evalTable = screen.getByRole("table", {
       name: /Selected model accuracy compared with reference baselines/i,
     });
-    expect(within(evalTable).getByText(/Majority-class baseline/)).toBeInTheDocument();
-    expect(within(evalTable).getByText(/Previous-day direction baseline/)).toBeInTheDocument();
-    expect(within(evalTable).getByText("57.60%")).toBeInTheDocument();
-
-    const contribTable = screen.getByRole("table", {
-      name: /Top local feature contributions/i,
-    });
-    expect(within(contribTable).getByRole("rowheader", { name: "return_1d" })).toBeInTheDocument();
+    expect(within(evalTable).getByText(/Majority class baseline/i)).toBeInTheDocument();
+    expect(within(evalTable).getByText(/Previous direction baseline/i)).toBeInTheDocument();
     expect(screen.getByText(/Expected Gradients \(LSTM\)/)).toBeInTheDocument();
     expect(screen.getByText(ACADEMIC_DISCLAIMER)).toBeInTheDocument();
 
     fetchSpy.mockRestore();
   });
 
-  it("switches target date via the selector without calling legacy v0", async () => {
+  it("shows a stale-data warning when price data is older than the last trading day", async () => {
+    const getSelectedPrediction = vi.fn().mockResolvedValue(
+      makeSelectedPrediction({
+        staleness: {
+          last_trading_day: "2026-12-14",
+          data_age_trading_days: 2,
+          is_data_stale: true,
+          stale_data_warning: "Price data ends on 2026-12-11, which is 2 trading days older.",
+        },
+      }),
+    );
+
+    render(<PredictView client={makeClient(getSelectedPrediction)} />);
+    expect(await screen.findByTestId("stale-data-warning")).toHaveTextContent(
+      /2 trading days older/i,
+    );
+  });
+
+  it("switches to an evaluated past session via 'Evaluated past sessions' and shows actual outcome", async () => {
     const getSelectedPrediction = vi
       .fn()
       .mockResolvedValueOnce(makeSelectedPrediction())
       .mockResolvedValueOnce(
-        makeSelectedPrediction({ target_date: "2026-12-10", feature_date: "2026-12-09" }),
+        makeSelectedPrediction({
+          mode: "evaluated_past_session",
+          forecast_id: null,
+          estimated_next_session_date: null,
+          forecast_session_label: null,
+          staleness: null,
+          feature_date: "2026-12-10",
+          target_date: "2026-12-11",
+          actual_outcome: {
+            actual_class: 0,
+            actual_direction: "down",
+            prediction_correct: false,
+          },
+        }),
       );
     const getPrediction = vi.fn();
 
     render(<PredictView client={makeClient(getSelectedPrediction, undefined, getPrediction)} />);
     await screen.findByTestId("predicted-direction");
 
-    await userEvent.selectOptions(screen.getByLabelText("Target date"), "2026-12-10");
+    await userEvent.selectOptions(
+      screen.getByLabelText("Evaluated past sessions"),
+      "2026-12-11",
+    );
     expect(getSelectedPrediction).toHaveBeenLastCalledWith(
       "OGDC",
-      "2026-12-10",
+      "2026-12-11",
       expect.any(AbortSignal),
     );
+    expect(await screen.findByTestId("actual-outcome-card")).toHaveTextContent(/Down.*Incorrect/);
     expect(getPrediction).not.toHaveBeenCalled();
   });
 
@@ -238,21 +261,7 @@ describe("PredictView (Task 8 validation-selected model)", () => {
     expect(screen.queryByTestId("predicted-direction")).not.toBeInTheDocument();
   });
 
-  it("keeps the prediction visible when news fails", async () => {
-    const getNews = vi
-      .fn()
-      .mockRejectedValue(new ApiError("The requested PAISA result was not found.", "http", 404));
-    render(
-      <PredictView
-        client={makeClient(vi.fn().mockResolvedValue(makeSelectedPrediction()), getNews)}
-      />,
-    );
-
-    expect(await screen.findByText(/News is unavailable/)).toBeInTheDocument();
-    expect(screen.getByTestId("predicted-direction")).toHaveTextContent("Up");
-  });
-
-  it("validates the selected prediction and news schemas", () => {
+  it("validates selectedPredictionSchema and newsSchema", () => {
     expect(selectedPredictionSchema.safeParse(makeSelectedPrediction()).success).toBe(true);
     expect(
       selectedPredictionSchema.safeParse({

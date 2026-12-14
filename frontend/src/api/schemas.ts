@@ -1560,11 +1560,42 @@ const selectedLocalExplanationSchema = z.object({
   interpretation_policy: text.nullable(),
 });
 
+const selectedStalenessSchema = z.object({
+  last_trading_day: isoDate,
+  data_age_trading_days: nonNegativeInteger,
+  is_data_stale: z.boolean(),
+  stale_data_warning: text.nullable(),
+});
+
+const selectedActualOutcomeSchema = z.object({
+  actual_class: z.union([z.literal(0), z.literal(1)]),
+  actual_direction: z.enum(["up", "down"]),
+  prediction_correct: z.boolean(),
+});
+
+const selectedParityCheckSchema = z.object({
+  feature_date: isoDate,
+  target_date: isoDate,
+  reproduced_probability_up: probability,
+  stored_probability_up: probability,
+  max_abs_diff: nonNegativeFinite,
+  tolerance: nonNegativeFinite,
+  passed: z.boolean(),
+});
+
 export const selectedPredictionSchema = z.object({
   schema_version: text,
+  mode: z.enum(["forecast", "evaluated_past_session"]),
   ticker: text,
   comparison_id: text,
   verification_status: z.literal("PASS"),
+  forecast_id: text.nullable(),
+  generated_at: text.nullable(),
+  estimated_next_session_date: isoDate.nullable(),
+  forecast_session_label: text.nullable(),
+  staleness: selectedStalenessSchema.nullable(),
+  actual_outcome: selectedActualOutcomeSchema.nullable(),
+  parity_check: selectedParityCheckSchema.nullable(),
   selected_model: z.object({
     variant_id: text,
     registered_model_id: text,

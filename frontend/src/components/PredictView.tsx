@@ -39,7 +39,7 @@ function formatPoints(value: number): string {
 export function PredictView({ client }: PredictViewProps) {
   const [tickerInput, setTickerInput] = useState(DEFAULT_TICKER);
   const [ticker, setTicker] = useState(DEFAULT_TICKER);
-  const [selectedDate, setSelectedDate] = useState<string | undefined>(undefined);
+  const [pastDate, setPastDate] = useState<string | undefined>(undefined);
   const [reload, setReload] = useState(0);
   const [state, setState] = useState<PredictionState>({
     data: null,
@@ -51,7 +51,7 @@ export function PredictView({ client }: PredictViewProps) {
     const controller = new AbortController();
     setState({ data: null, loading: true, error: null });
     client
-      .getSelectedPrediction(ticker, selectedDate, controller.signal)
+      .getSelectedPrediction(ticker, pastDate, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) {
           setState({ data, loading: false, error: null });
@@ -63,7 +63,7 @@ export function PredictView({ client }: PredictViewProps) {
         }
       });
     return () => controller.abort();
-  }, [client, ticker, selectedDate, reload]);
+  }, [client, ticker, pastDate, reload]);
 
   return (
     <section className="view predict-view" aria-labelledby="predict-title">
@@ -72,8 +72,9 @@ export function PredictView({ client }: PredictViewProps) {
           <p className="eyebrow">Validation-selected model</p>
           <h1 id="predict-title">Prediction</h1>
           <p className="view-description">
-            Next-session direction forecast served from the validation-selected model
-            in the verified unified comparison pack, with its verified local explanation.
+            Next-session direction forecast generated from the validation-selected
+            model&apos;s saved weights, train-only scaler, and exact feature/sequence
+            window, together with its verified local explanation.
           </p>
         </div>
         <form
@@ -82,7 +83,7 @@ export function PredictView({ client }: PredictViewProps) {
             event.preventDefault();
             const next = tickerInput.trim().toUpperCase();
             if (!next) return;
-            setSelectedDate(undefined);
+            setPastDate(undefined);
             if (next === ticker) setReload((value) => value + 1);
             else setTicker(next);
           }}
@@ -113,7 +114,7 @@ export function PredictView({ client }: PredictViewProps) {
           <h1>No verified prediction for {ticker}</h1>
           <p>{state.error}</p>
           <p className="state-help">
-            Fail-closed policy: this view only serves checksum-verified predictions
+            Fail-closed policy: this view only serves checksum-verified forecasts
             from the validation-selected model and will not silently fall back to the
             legacy v0 baseline.
           </p>
@@ -128,7 +129,8 @@ export function PredictView({ client }: PredictViewProps) {
       ) : state.data ? (
         <SelectedPredictionResult
           data={state.data}
-          onSelectDate={(nextDate) => setSelectedDate(nextDate)}
+          selectedPastDate={pastDate ?? ""}
+          onSelectPastDate={(next) => setPastDate(next || undefined)}
         />
       ) : null}
 
@@ -139,15 +141,21 @@ export function PredictView({ client }: PredictViewProps) {
 
 function SelectedPredictionResult({
   data,
-  onSelectDate,
+  selectedPastDate,
+  onSelectPastDate,
 }: {
   data: SelectedPredictionResponse;
-  onSelectDate: (targetDate: string) => void;
+  selectedPastDate: string;
+  onSelectPastDate: (targetDate: string) => void;
 }) {
   const { prediction, selected_model: model, evaluation } = data;
   const isUp = prediction.predicted_direction === "up";
+  const isForecast = data.mode === "forecast";
   const provider = data.data_provider ?? null;
   const synthetic = provider !== null && SYNTHETIC_PROVIDERS.has(provider);
+  const staleWarning = data.staleness?.is_data_stale
+    ? data.staleness.stale_data_warning
+    : null;
 
   return (
     <>
@@ -158,10 +166,35 @@ function SelectedPredictionResult({
         </p>
       ) : null}
 
+      {staleWarning ? (
+        <p className="notice warning" role="alert" data-testid="stale-data-warning">
+          {staleWarning}
+        </p>
+      ) : null}
+
+      <p className="criteria-note" data-testid="forecast-horizon-banner">
+        {isForecast ? (
+          <>
+            Data up to <strong>{formatDate(data.latest_data_date)}</strong>, forecast
+            for next session after it (est.{" "}
+            <strong>{formatDate(data.estimated_next_session_date ?? data.target_date)}</strong>
+            ).
+          </>
+        ) : (
+          <>
+            Evaluated past session: data up to{" "}
+            <strong>{formatDate(data.feature_date)}</strong>, evaluated on{" "}
+            <strong>{formatDate(data.target_date)}</strong> (outcome already known).
+          </>
+        )}
+      </p>
+
       <div className="card-grid count-grid" aria-label="Prediction summary">
         <article className={`metric-card ${isUp ? "accent" : "amber"}`}>
           <p>
-            Next session ({data.ticker} · {formatDate(data.target_date)})
+            {isForecast
+              ? `Next session after ${formatDate(data.latest_data_date)} (${data.ticker})`
+              : `Past prediction (${data.ticker} · ${formatDate(data.target_date)})`}
           </p>
           <strong data-testid="predicted-direction">
             {isUp ? "▲ Up" : "▼ Down"}
@@ -178,6 +211,18 @@ function SelectedPredictionResult({
             {formatPercent(prediction.class_probabilities.down)}
           </strong>
         </article>
+        {!isForecast && data.actual_outcome ? (
+          <article
+            className={`metric-card ${data.actual_outcome.prediction_correct ? "accent" : "amber"}`}
+            data-testid="actual-outcome-card"
+          >
+            <p>Actual outcome ({formatDate(data.target_date)})</p>
+            <strong>
+              {data.actual_outcome.actual_direction === "up" ? "▲ Up" : "▼ Down"} ·{" "}
+              {data.actual_outcome.prediction_correct ? "Correct" : "Incorrect"}
+            </strong>
+          </article>
+        ) : null}
       </div>
 
       <section className="panel" aria-labelledby="predict-context-title">
@@ -188,17 +233,20 @@ function SelectedPredictionResult({
               {model.variant_id} · {humanize(model.algorithm)} ({model.label})
             </h2>
           </div>
-          {data.available_target_dates.length > 1 ? (
-            <label className="field-control" htmlFor="predict-target-date">
-              <span>Target date</span>
+          {data.available_target_dates.length > 0 ? (
+            <label className="field-control" htmlFor="predict-past-session">
+              <span>Evaluated past sessions</span>
               <select
-                id="predict-target-date"
-                value={data.target_date}
-                onChange={(event) => onSelectDate(event.target.value)}
+                id="predict-past-session"
+                value={selectedPastDate}
+                onChange={(event) => onSelectPastDate(event.target.value)}
               >
+                <option value="">
+                  Next-session forecast (after {data.latest_data_date})
+                </option>
                 {[...data.available_target_dates].reverse().map((date) => (
                   <option key={date} value={date}>
-                    {date}
+                    Evaluated: {date}
                   </option>
                 ))}
               </select>
@@ -231,9 +279,11 @@ function SelectedPredictionResult({
             </dd>
           </div>
           <div>
-            <dt>Target session</dt>
+            <dt>{isForecast ? "Forecast target" : "Evaluated session"}</dt>
             <dd>
-              <time dateTime={data.target_date}>{formatDate(data.target_date)}</time>
+              {isForecast
+                ? `Next session after ${formatDate(data.latest_data_date)} (est. ${formatDate(data.target_date)})`
+                : formatDate(data.target_date)}
             </dd>
           </div>
           <div>
@@ -245,8 +295,12 @@ function SelectedPredictionResult({
             <dd>{data.comparison_id}</dd>
           </div>
           <div>
-            <dt>Training run</dt>
-            <dd>{model.training_run_id ?? "Not recorded"}</dd>
+            <dt>{isForecast ? "Verified forecast pack" : "Training run"}</dt>
+            <dd>
+              {isForecast
+                ? (data.forecast_id ?? "Not recorded")
+                : (model.training_run_id ?? "Not recorded")}
+            </dd>
           </div>
         </dl>
       </section>
@@ -273,19 +327,21 @@ function SelectedPredictionResult({
         <div className="section-heading">
           <div>
             <p className="eyebrow">
-              Today&apos;s local explanation
+              {isForecast ? "Forecast local explanation" : "Past session local explanation"}
               {data.local_explanation
                 ? ` · ${data.local_explanation.explainer_method}`
                 : ""}
             </p>
             <h2 id="predict-local-explanation-title">
-              Why {model.variant_id} predicted {isUp ? "Up" : "Down"} for{" "}
-              {formatDate(data.target_date)}
+              Why {model.variant_id} predicted {isUp ? "Up" : "Down"}{" "}
+              {isForecast
+                ? `for the next session after ${formatDate(data.latest_data_date)}`
+                : `for ${formatDate(data.target_date)}`}
             </h2>
           </div>
           {data.local_explanation ? (
             <p className="criteria-note">
-              Verified run: {data.local_explanation.source_pack_run_id}
+              Verified pack: {data.local_explanation.source_pack_run_id}
             </p>
           ) : null}
         </div>
@@ -295,6 +351,7 @@ function SelectedPredictionResult({
             variantId={model.variant_id}
             targetDate={data.target_date}
             featureDate={data.feature_date}
+            isForecast={isForecast}
           />
         ) : (
           <p className="notice" role="status">
@@ -371,11 +428,13 @@ function SelectedLocalExplanationPanel({
   variantId,
   targetDate,
   featureDate,
+  isForecast,
 }: {
   explanation: SelectedLocalExplanation;
   variantId: string;
   targetDate: string;
   featureDate: string;
+  isForecast: boolean;
 }) {
   const rows = useMemo(() => {
     const top = explanation.top_contributions.slice(0, 8);
@@ -425,7 +484,9 @@ function SelectedLocalExplanationPanel({
   return (
     <>
       <p className="criteria-note">
-        Using data up to {formatDate(featureDate)} for {formatDate(targetDate)}:
+        {isForecast
+          ? `Using data up to ${formatDate(featureDate)} for the next session after it:`
+          : `Using data up to ${formatDate(featureDate)} for ${formatDate(targetDate)}:`}{" "}
         starts from model average{" "}
         <strong>{formatPercent(explanation.expected_value)}</strong> and adds up to{" "}
         <strong>{formatPercent(explanation.probability_up)}</strong> chance of an up
@@ -506,7 +567,7 @@ function SelectedLocalExplanationPanel({
               textAnchor="end"
               className="shap-label shap-strong"
             >
-              This day&apos;s up-probability
+              {isForecast ? "Forecast up-probability" : "This day's up-probability"}
             </text>
             <circle
               cx={x(explanation.probability_up)}

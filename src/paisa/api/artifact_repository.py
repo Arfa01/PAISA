@@ -228,6 +228,7 @@ class ValidatedUnifiedComparison:
     portfolio_payloads: Mapping[str, bytes] = MappingProxyType({})
     prediction_payloads: Mapping[str, bytes] = MappingProxyType({})
     source_manifest_payloads: Mapping[str, bytes] = MappingProxyType({})
+    manifest_sha256: str = ""
 
 
 @dataclass(slots=True)
@@ -5605,6 +5606,7 @@ class ArtifactRepository:
                     portfolio_payloads=portfolio_payloads,
                     prediction_payloads=prediction_payloads,
                     source_manifest_payloads=source_manifest_payloads,
+                    manifest_sha256=observed_manifest_digest,
                 )
                 self._comparison_cache[safe_id] = validated
                 return validated
@@ -6790,6 +6792,16 @@ class ArtifactRepository:
             raise ArtifactIntegrityError(f"Invalid predicted_class: {pred_class}")
         direction = "up" if pred_class == 1 else "down"
         confidence = max(prob_up, prob_down)
+        raw_actual = chosen.get("actual_class")
+        actual_outcome: dict[str, Any] | None = None
+        if raw_actual is not None and str(raw_actual).strip() != "":
+            actual_cls = _integer(raw_actual, field="actual_class")
+            if actual_cls in (0, 1):
+                actual_outcome = {
+                    "actual_class": actual_cls,
+                    "actual_direction": "up" if actual_cls == 1 else "down",
+                    "prediction_correct": actual_cls == pred_class,
+                }
 
         # Resolve validation & holdout metrics + baselines from verified metrics.json
         val_models = comparison.metrics.get("validation_model_metrics", [])
@@ -6881,7 +6893,9 @@ class ArtifactRepository:
             "schema_version": SCHEMA_VERSION,
             "ticker": safe_ticker,
             "comparison_id": comparison.comparison_id,
+            "comparison_manifest_sha256": comparison.manifest_sha256,
             "verification_status": "PASS",
+            "actual_outcome": actual_outcome,
             "selected_model": {
                 "variant_id": variant_id,
                 "registered_model_id": registered_model_id,

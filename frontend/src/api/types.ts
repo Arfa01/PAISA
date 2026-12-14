@@ -892,11 +892,42 @@ export interface SelectedLocalExplanation {
   interpretation_policy: string | null;
 }
 
+export interface SelectedStaleness {
+  last_trading_day: string;
+  data_age_trading_days: number;
+  is_data_stale: boolean;
+  stale_data_warning: string | null;
+}
+
+export interface SelectedActualOutcome {
+  actual_class: 0 | 1;
+  actual_direction: "up" | "down";
+  prediction_correct: boolean;
+}
+
+export interface SelectedParityCheck {
+  feature_date: string;
+  target_date: string;
+  reproduced_probability_up: number;
+  stored_probability_up: number;
+  max_abs_diff: number;
+  tolerance: number;
+  passed: boolean;
+}
+
 export interface SelectedPredictionResponse {
   schema_version: string;
+  mode: "forecast" | "evaluated_past_session";
   ticker: string;
   comparison_id: string;
   verification_status: string;
+  forecast_id: string | null;
+  generated_at: string | null;
+  estimated_next_session_date: string | null;
+  forecast_session_label: string | null;
+  staleness: SelectedStaleness | null;
+  actual_outcome: SelectedActualOutcome | null;
+  parity_check: SelectedParityCheck | null;
   selected_model: {
     variant_id: string;
     registered_model_id: string;

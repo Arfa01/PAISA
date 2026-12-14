@@ -228,9 +228,18 @@ class ControlStore:
         window_seconds: int,
         now_epoch: float | None = None,
     ) -> tuple[bool, int]:
-        """Return ``(allowed, retry_after_seconds)``."""
+        """Atomically check and increment rate limit via ``BEGIN IMMEDIATE``.
+
+        Returns ``(allowed, retry_after_seconds)``.
+        """
         now = datetime.now(timezone.utc).timestamp() if now_epoch is None else now_epoch
-        with self._connect() as conn:
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
             row = conn.execute(
                 "SELECT window_start_epoch, attempt_count FROM rate_limits WHERE bucket_key = ?",
                 (bucket_key,),
@@ -246,16 +255,25 @@ class ControlStore:
                     """,
                     (bucket_key, now),
                 )
+                conn.execute("COMMIT;")
                 return True, 0
             count = int(row["attempt_count"])
             if count >= max_attempts:
                 retry_after = max(1, int(window_seconds - (now - float(row["window_start_epoch"]))))
+                conn.execute("ROLLBACK;")
                 return False, retry_after
             conn.execute(
                 "UPDATE rate_limits SET attempt_count = attempt_count + 1 WHERE bucket_key = ?",
                 (bucket_key,),
             )
+            conn.execute("COMMIT;")
             return True, 0
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.close()
 
     def reset_rate_limit(self, bucket_key: str) -> None:
         with self._connect() as conn:

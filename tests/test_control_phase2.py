@@ -19,6 +19,7 @@ from paisa.control import (
     ADMIN_USERNAME_ENV,
     AUTH_ENABLED_ENV,
     CONTROL_DB_ENV,
+    COOKIE_SECURE_ENV,
     CSRF_HEADER_NAME,
     SECRETS_FILE_ENV,
     SECRETS_KEY_ENV,
@@ -55,6 +56,7 @@ def phase2_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
     monkeypatch.setenv(ADMIN_USERNAME_ENV, "waqas-admin")
     monkeypatch.setenv(ADMIN_PASSWORD_HASH_ENV, hash_password(password))
     monkeypatch.setenv(SESSION_SECRET_ENV, "phase2-session-secret-0123456789")
+    monkeypatch.setenv(COOKIE_SECURE_ENV, "false")
     monkeypatch.setenv("PAISA_UNIFIED_COMPARISON_ROOT", str(cmp_root))
 
     return {

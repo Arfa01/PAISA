@@ -29,6 +29,7 @@ from paisa.control import (
     CSRF_HEADER_NAME,
     SESSION_COOKIE_NAME,
     SESSION_SECRET_ENV,
+    TRUST_PROXY_ENV,
     get_control_db_path,
 )
 from paisa.control.store import ControlStore
@@ -142,19 +143,22 @@ def verify_session_cookie(cookie_value: str | None) -> str | None:
 
 
 def get_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    trust_proxy = os.getenv(TRUST_PROXY_ENV, "").strip().lower() in {"1", "true", "yes", "on"}
+    if trust_proxy:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            hops = [part.strip() for part in forwarded.split(",") if part.strip()]
+            if hops:
+                return hops[-1]
     return request.client.host if request.client else "unknown"
 
 
 def _cookie_secure() -> bool:
+    """Fail-closed Secure cookie flag: True by default unless explicitly opted out."""
     flag = os.getenv(COOKIE_SECURE_ENV, "").strip().lower()
-    if flag in {"1", "true", "yes", "on"}:
-        return True
     if flag in {"0", "false", "no", "off"}:
         return False
-    return False
+    return True
 
 
 def create_login_session(

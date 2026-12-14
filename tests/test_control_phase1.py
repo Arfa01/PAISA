@@ -5,9 +5,11 @@ Academic simulation; not financial advice.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import stat
+from typing import Any
 
 from fastapi.testclient import TestClient
 import pytest
@@ -18,13 +20,15 @@ from paisa.control import (
     ADMIN_USERNAME_ENV,
     AUTH_ENABLED_ENV,
     CONTROL_DB_ENV,
+    COOKIE_SECURE_ENV,
     CSRF_HEADER_NAME,
     SECRETS_FILE_ENV,
     SECRETS_KEY_ENV,
     SESSION_COOKIE_NAME,
     SESSION_SECRET_ENV,
+    TRUST_PROXY_ENV,
 )
-from paisa.control.auth import hash_password, verify_password
+from paisa.control.auth import _cookie_secure, hash_password, verify_password
 from paisa.control.secrets_store import EncryptedSecretsStore, SecretsStoreError
 from paisa.control.store import ControlStore
 
@@ -44,6 +48,8 @@ def auth_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setenv(ADMIN_USERNAME_ENV, "waqas-admin")
     monkeypatch.setenv(ADMIN_PASSWORD_HASH_ENV, pw_hash)
     monkeypatch.setenv(SESSION_SECRET_ENV, "test-session-signing-secret-1234567890")
+    monkeypatch.setenv(COOKIE_SECURE_ENV, "false")
+    monkeypatch.delenv(TRUST_PROXY_ENV, raising=False)
 
     return {
         "db_path": db_path,
@@ -257,3 +263,67 @@ def test_schedule_and_audit_log_persist(auth_env: dict[str, Any]) -> None:
     actions = [entry["action"] for entry in audit.json()["entries"]]
     assert "auth.login" in actions
     assert "admin.schedule.update" in actions
+
+
+def test_cookie_secure_fails_closed_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(COOKIE_SECURE_ENV, raising=False)
+    assert _cookie_secure() is True
+    monkeypatch.setenv(COOKIE_SECURE_ENV, "false")
+    assert _cookie_secure() is False
+
+
+def test_xff_ignored_unless_trust_proxy_enabled(
+    auth_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = TestClient(app)
+
+    # Without PAISA_TRUST_PROXY, spoofing X-Forwarded-For does NOT bypass rate limit
+    for i in range(5):
+        r = client.post(
+            "/api/v1/auth/login",
+            json={"username": auth_env["username"], "password": "wrong-password"},
+            headers={"X-Forwarded-For": f"198.51.100.{i + 1}"},
+        )
+        assert r.status_code == 401
+
+    blocked = client.post(
+        "/api/v1/auth/login",
+        json={"username": auth_env["username"], "password": auth_env["password"]},
+        headers={"X-Forwarded-For": "203.0.113.99"},
+    )
+    assert blocked.status_code == 429
+
+    # With PAISA_TRUST_PROXY=true, rightmost hop is used (spoofed left hops cannot evade)
+    monkeypatch.setenv(TRUST_PROXY_ENV, "true")
+    for i in range(5):
+        r = client.post(
+            "/api/v1/auth/login",
+            json={"username": auth_env["username"], "password": "wrong-password"},
+            headers={"X-Forwarded-For": f"10.0.0.{i + 1}, 203.0.113.42"},
+        )
+        assert r.status_code == 401
+
+    blocked_proxy = client.post(
+        "/api/v1/auth/login",
+        json={"username": auth_env["username"], "password": auth_env["password"]},
+        headers={"X-Forwarded-For": "10.0.0.99, 203.0.113.42"},
+    )
+    assert blocked_proxy.status_code == 429
+
+
+def test_rate_limit_is_atomic_under_concurrency(tmp_path: Path) -> None:
+    store = ControlStore(tmp_path / "concurrent.sqlite3")
+
+    def _attempt(_idx: int) -> bool:
+        allowed, _ = store.check_and_increment_rate_limit(
+            bucket_key="login:concurrent-ip",
+            max_attempts=5,
+            window_seconds=900,
+        )
+        return allowed
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        results = list(pool.map(_attempt, range(12)))
+
+    assert results.count(True) == 5
+    assert results.count(False) == 7

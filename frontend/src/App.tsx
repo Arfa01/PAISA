@@ -17,6 +17,7 @@ import type {
   VerticalSliceSummaryResponse,
 } from "./api/types";
 import { ExperimentView } from "./components/ExperimentView";
+import { ExperimentsExplorerView } from "./components/ExperimentsExplorerView";
 import { ExplanationsView } from "./components/ExplanationsView";
 import { HistoricalView } from "./components/HistoricalView";
 import { ModelComparisonView } from "./components/ModelComparisonView";
@@ -121,6 +122,7 @@ type ViewId =
   | "predict"
   | "unified"
   | "explanations"
+  | "experiments"
   | "history"
   | "models"
   | "portfolios"
@@ -132,11 +134,12 @@ const NAVIGATION: Array<{ id: ViewId; label: string; short: string }> = [
   { id: "predict", label: "Prediction", short: "02" },
   { id: "unified", label: "Unified comparison", short: "03" },
   { id: "explanations", label: "Explanations (SHAP)", short: "04" },
-  { id: "history", label: "Historical OGDC", short: "05" },
-  { id: "models", label: "Model comparison", short: "06" },
-  { id: "portfolios", label: "Portfolio comparison", short: "07" },
-  { id: "experiment", label: "Experiment detail", short: "08" },
-  { id: "provenance", label: "Data & limitations", short: "09" },
+  { id: "experiments", label: "Experiments", short: "05" },
+  { id: "history", label: "Historical OGDC", short: "06" },
+  { id: "models", label: "Model comparison", short: "07" },
+  { id: "portfolios", label: "Portfolio comparison", short: "08" },
+  { id: "experiment", label: "Experiment detail", short: "09" },
+  { id: "provenance", label: "Data & limitations", short: "10" },
 ];
 
 interface AppProps {
@@ -413,6 +416,9 @@ export function App({ client = defaultApiClient }: AppProps) {
     if (activeView === "predict") {
       return <PredictView client={client} />;
     }
+    if (activeView === "experiments") {
+      return <ExperimentsExplorerView client={client} />;
+    }
     if (runs.loading) {
       return <LoadingPanel label="Loading completed PAISA runs…" />;
     }
@@ -622,6 +628,7 @@ export function App({ client = defaultApiClient }: AppProps) {
                   item.id !== "unified" &&
                   item.id !== "predict" &&
                   item.id !== "explanations" &&
+                  item.id !== "experiments" &&
                   !visibleCore
                 }
               >

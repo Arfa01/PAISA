@@ -542,3 +542,24 @@ Returns baseline RandomForest metrics.
 Returns a v0 next-trading-day up/down prediction using the latest complete
 feature row. This compatibility endpoint does not issue a buy/sell
 recommendation. Its existing response shape is unchanged.
+
+## Experiment Comparison Explorer (`/api/v1/experiment-comparisons`)
+
+Read-only routes serving SHA-256-verified offline experiment comparison packs
+(`EXP-YYYYMMDD-HHMMSS-...`) built from completed Task 1 walk-forward prediction
+CSVs under `PAISA_EXPERIMENT_COMPARISONS_ROOT` (default
+`artifacts/experiment_comparisons`):
+
+- `GET /api/v1/experiment-comparisons` — lists discovered packs and their
+  fail-closed SHA-256 verification status (`PASS` or `INTEGRITY_ERROR`).
+- `GET /api/v1/experiment-comparisons/default` — serves the newest pack (or
+  `PAISA_DEFAULT_EXPERIMENT_COMPARISON_RUN_ID`) after full SHA-256 verification;
+  returns `409 Conflict` if tampered or corrupt.
+- `GET /api/v1/experiment-comparisons/{run_id}` — serves a specific verified
+  pack (`400` on invalid run ID, `404` if absent, `409` on integrity failure).
+
+Every response supplies dynamic `dimensions` (`stocks`, `models`, `arms`,
+`labels`, `test_periods`) so the dashboard renders all drop-downs without
+hard-coding run IDs or variation lists, alongside baselines, date-block
+bootstrap significance, optional portfolio outcomes, and the academic simulation
+disclaimer.

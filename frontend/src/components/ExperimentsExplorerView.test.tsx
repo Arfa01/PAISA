@@ -199,6 +199,8 @@ describe("ExperimentsExplorerView", () => {
     expect(screen.getAllByText(/F · Price \+ Event Graph/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Previous-day direction baseline/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Academic simulation; not financial advice/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/48 pre-planned/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/†/).length).toBeGreaterThan(0);
 
     // Switch to repeated_eval_219d -> repeated evaluation warning & portfolio outcome appear
     fireEvent.change(screen.getByLabelText(/Test period/i), {

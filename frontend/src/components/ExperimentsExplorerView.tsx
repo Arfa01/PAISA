@@ -42,6 +42,29 @@ function formatPValue(p: number): string {
   return formatNumber(p, 4);
 }
 
+const PREPLANNED_PRIMARY_STOCKS = new Set(["OGDC", "POOLED"]);
+
+function isPreplannedVsPrice(row: ExperimentComparisonRecord): boolean {
+  return (
+    row.test_period === "walk_forward_all" &&
+    PREPLANNED_PRIMARY_STOCKS.has(row.stock) &&
+    row.arm === "price_plus_news"
+  );
+}
+
+function isPreplannedVsMacro(row: ExperimentComparisonRecord): boolean {
+  return (
+    row.test_period === "walk_forward_all" &&
+    PREPLANNED_PRIMARY_STOCKS.has(row.stock) &&
+    row.arm === "price_plus_macro_plus_news"
+  );
+}
+
+function sigMarker(significant: boolean | undefined, preplanned: boolean): string {
+  if (!significant) return "";
+  return preplanned ? " *" : " †";
+}
+
 export function ExperimentsExplorerView({ client }: { client: PaisaApiClient }) {
   const [runsList, setRunsList] = useState<ExperimentComparisonList | null>(null);
   const [selectedPackId, setSelectedPackId] = useState<string>("");
@@ -548,10 +571,20 @@ export function ExperimentsExplorerView({ client }: { client: PaisaApiClient }) 
             <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem", position: "relative" }}>
               {filteredRecords.map((row) => {
                 const color = armColorIndex.get(row.arm) ?? "#1e4d3b";
-                const sigStar =
-                  row.bootstrap_vs_price_only?.significant_05 ||
-                  row.bootstrap_vs_macro?.significant_05
-                    ? " *"
+                const preplannedSig =
+                  (row.bootstrap_vs_price_only?.significant_05 &&
+                    isPreplannedVsPrice(row)) ||
+                  (row.bootstrap_vs_macro?.significant_05 &&
+                    isPreplannedVsMacro(row));
+                const exploratorySig =
+                  (row.bootstrap_vs_price_only?.significant_05 &&
+                    !isPreplannedVsPrice(row)) ||
+                  (row.bootstrap_vs_macro?.significant_05 &&
+                    !isPreplannedVsMacro(row));
+                const sigStar = preplannedSig
+                  ? " *"
+                  : exploratorySig
+                    ? " †"
                     : "";
                 return (
                   <div
@@ -613,6 +646,18 @@ export function ExperimentsExplorerView({ client }: { client: PaisaApiClient }) 
                 );
               })}
             </div>
+            <p
+              style={{
+                fontSize: "0.78rem",
+                color: "#5b635e",
+                margin: "0.75rem 0 0",
+              }}
+            >
+              <strong>*</strong> p &lt; 0.05 on one of the 48 pre-planned
+              walk-forward comparisons (C − A and E − D on OGDC &amp; POOLED).{" "}
+              <strong>†</strong> p &lt; 0.05 exploratory (outside the 48
+              pre-planned comparisons).
+            </p>
           </div>
         )}
       </section>
@@ -634,6 +679,19 @@ export function ExperimentsExplorerView({ client }: { client: PaisaApiClient }) 
               : "Walk-forward OOS"}
           </span>
         </div>
+
+        <p
+          style={{
+            fontSize: "0.78rem",
+            color: "#5b635e",
+            margin: "0 0 0.75rem",
+          }}
+        >
+          Only <strong>C − A</strong> and <strong>E − D</strong> on{" "}
+          <code>walk_forward_all</code> (OGDC &amp; POOLED) are the 48
+          pre-planned comparisons (marked <strong>*</strong> when p &lt; 0.05);
+          other p &lt; 0.05 cells are exploratory (marked <strong>†</strong>).
+        </p>
 
         <div className="table-wrap">
           <table className="data-table">
@@ -657,9 +715,7 @@ export function ExperimentsExplorerView({ client }: { client: PaisaApiClient }) 
                 const bp = row.bootstrap_vs_price_only;
                 const bm = row.bootstrap_vs_macro;
                 const port = row.portfolio_result;
-                const hasAnyPortfolio = filteredRecords.some((r) => r.portfolio_result !== null);
-
-  return (
+                return (
                   <tr
                     key={`tbl-${row.stock}-${row.label}-${row.test_period}-${row.model_id}-${row.arm}`}
                   >
@@ -684,7 +740,7 @@ export function ExperimentsExplorerView({ client }: { client: PaisaApiClient }) 
                         <>
                           <strong>
                             {signedPp(bp.diff_bal_acc)}
-                            {bp.significant_05 ? " *" : ""}
+                            {sigMarker(bp.significant_05, isPreplannedVsPrice(row))}
                           </strong>
                           <div style={{ fontSize: "0.75rem", color: "#5b635e" }}>
                             [{signedPp(bp.ci_95_low)}, {signedPp(bp.ci_95_high)}] p=
@@ -700,7 +756,7 @@ export function ExperimentsExplorerView({ client }: { client: PaisaApiClient }) 
                         <>
                           <strong>
                             {signedPp(bm.diff_bal_acc)}
-                            {bm.significant_05 ? " *" : ""}
+                            {sigMarker(bm.significant_05, isPreplannedVsMacro(row))}
                           </strong>
                           <div style={{ fontSize: "0.75rem", color: "#5b635e" }}>
                             p={formatPValue(bm.p_value)}

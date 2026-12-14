@@ -7,10 +7,10 @@ import { useResource, type Resource } from "./useResource";
 
 function SessionResult({ client, pack, date }: { client: PaisaApiClient; pack: Comparison; date: string }) {
   const replay = useResource(useCallback(async (signal: AbortSignal) => {
-    const row = await client.getSelectedPrediction("OGDC", date, signal);
+    const row = await client.getSelectedPrediction(pack.detail.symbol, date, signal);
     const selected = pack.summary.reported_outcomes.validation_selected_model;
     const key = pack.commonDateContract.shared_project_holdout.common_keys.find(k => k.target_date === date);
-    validateDirection(row);
+    validateDirection(row, pack.detail.symbol);
     const outcome = row.actual_outcome;
     if (!key || row.mode !== "evaluated_past_session" || row.target_date !== date ||
       row.feature_date !== key.feature_date || row.comparison_id !== pack.detail.comparison_id ||

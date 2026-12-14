@@ -2,16 +2,16 @@ import type { NewsArticle } from "../api/types";
 import { formatDate, humanize } from "../utils/format";
 import { State, type Resource } from "./resource";
 
-export function News({ articles, brief = false }: { articles: Resource<NewsArticle[]>; brief?: boolean }) {
+export function News({ articles, symbol, brief = false }: { symbol: string; articles: Resource<NewsArticle[]>; brief?: boolean }) {
   const items = articles.data ?? [];
   const scored = items.filter(a => a.sentiment);
   const dates = scored.flatMap(a => a.published_at ? [a.published_at] : []).sort();
   return <section className="iv-card iv-news">
     <div className="iv-row">
-      <h2>{brief ? "OGDC headlines" : "News & Sentiment"}</h2>
+      <h2>{brief ? symbol + " headlines" : "News & Sentiment"}</h2>
       {brief && <a href="#news">View all →</a>}
     </div>
-    {!items.length ? <State name="News" resource={articles} empty="No OGDC-linked headlines available." /> : <>
+    {!items.length ? <State name="News" resource={articles} empty="No linked headlines available." /> : <>
       {!brief && <>
         <p>Article sentiment gives context only. It does not establish what the forecast uses or how the wider market feels.</p>
         {scored.length >= 2 ? <>

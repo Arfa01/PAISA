@@ -696,6 +696,80 @@ def build_selected_model_forecast_pack(
     return verified
 
 
+def _finite_number(value: Any) -> bool:
+    # JSON booleans must not pass as 0 or 1. Bound integers before float conversion.
+    return (type(value) is float and math.isfinite(value)) or (
+        type(value) is int and abs(value) <= 2**53
+    )
+
+
+def _validate_forecast_prediction(prediction: Any) -> None:
+    if not isinstance(prediction, dict) or prediction.get("target") != "next_trading_day_direction":
+        raise ValueError("Invalid forecast target")
+    probabilities = prediction.get("class_probabilities")
+    if not isinstance(probabilities, dict):
+        raise ValueError("Missing forecast probabilities")
+    up, down = probabilities.get("up"), probabilities.get("down")
+    confidence = prediction.get("confidence")
+    if not all(_finite_number(v) and 0 <= v <= 1 for v in (up, down, confidence)):
+        raise ValueError("Invalid forecast probability or confidence")
+    # The forecast builder uses >= 0.5, unlike historical class-zero ties.
+    # The class scores and confidence are persisted to six decimal places.
+    higher = up >= 0.5
+    if (
+        abs(up + down - 1) > 1.000001e-6
+        or type(prediction.get("predicted_class")) is not int
+        or prediction["predicted_class"] != int(higher)
+        or prediction.get("predicted_direction") != ("up" if higher else "down")
+        or abs(confidence - (up if higher else down)) > 5.01e-7
+    ):
+        raise ValueError("Inconsistent forecast classification")
+
+
+def _valid_forecast_explanation(local: Any, algorithm: str, up: float) -> bool:
+    """Reconcile probability-space attributions independently of model parity."""
+    if not isinstance(local, dict):
+        return False
+    method = local.get("explainer_method")
+    if algorithm == "lstm":
+        if method != "Expected Gradients (LSTM)":
+            return False
+        tolerance = DEFAULT_ADDITIVITY_TOLERANCE
+    elif algorithm in ("random_forest", "xgboost"):
+        if method not in ("Tree SHAP", "Tree Interventional Attribution"):
+            return False
+        tolerance = 5e-5 if algorithm == "random_forest" else 1e-6
+    else:
+        return False
+
+    base, output, error = (local.get(k) for k in ("expected_value", "probability_up", "additivity_error"))
+    if not all(_finite_number(v) for v in (base, output, error)):
+        return False
+    if not (0 <= base <= 1 and 0 <= output <= 1 and 0 <= error <= tolerance):
+        return False
+    if abs(output - up) > 5.01e-7:
+        return False
+
+    rows, top = local.get("contributions"), local.get("top_contributions")
+    if not isinstance(rows, list) or len(rows) != len(TECHNICAL_FEATURE_COLUMNS):
+        return False
+    if not isinstance(top, list) or len(top) != 8:
+        return False
+    for row in rows + top:
+        if (not isinstance(row, dict) or row.get("feature_name") not in TECHNICAL_FEATURE_COLUMNS
+                or type(row.get("rank")) is not int
+                or not _finite_number(row.get("feature_value"))
+                or not _finite_number(row.get("shap_value"))):
+            return False
+    if len({row["feature_name"] for row in rows}) != len(rows):
+        return False
+    ranked = sorted(rows, key=lambda row: (-abs(row["shap_value"]), row["feature_name"]))
+    if top != ranked[:8] or any(row["rank"] != i for i, row in enumerate(ranked, 1)):
+        return False
+    residual = abs(base + sum(row["shap_value"] for row in ranked) - output)
+    return residual <= tolerance + 1e-12 and abs(residual - error) <= 1e-9
+
+
 def verify_forecast_pack(
     pack_dir: Path,
     *,
@@ -759,8 +833,7 @@ def verify_forecast_pack(
     reproduced = parity.get("reproduced_probability_up")
     stored = parity.get("stored_probability_up")
     if (
-        any(type(v) not in (float, int) or not math.isfinite(v)
-            for v in (diff, tolerance, reproduced, stored))
+        any(not _finite_number(v) for v in (diff, tolerance, reproduced, stored))
         or not 0 <= diff <= tolerance <= PARITY_TOLERANCE or tolerance <= 0
         or not 0 <= reproduced <= 1 or not 0 <= stored <= 1
         # The two probabilities are independently rounded to eight decimals.
@@ -795,4 +868,11 @@ def verify_forecast_pack(
             f"Forecast pack variant '{selected_variant}' disagrees with selected model '{expected_variant_id}'"
         )
 
+    _validate_forecast_prediction(forecast.get("prediction"))
+    if not _valid_forecast_explanation(
+        forecast.get("local_explanation"), model["algorithm"],
+        forecast["prediction"]["class_probabilities"]["up"],
+    ):
+        # Only change the in-memory response. The verified file stays immutable.
+        forecast["local_explanation"] = None
     return forecast

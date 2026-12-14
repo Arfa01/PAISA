@@ -2,10 +2,16 @@
 
 ## Routes and demonstration
 
-Open `/` for OGDC. The four links use URL fragments, so Back, Forward and
+Open `/` and use **Find a stock** to search the verified price inventory.
+OGDC is preferred and is the only stock in the December comparison. Discovery
+groups passing real-source runs by ticker. A selection cancels pending requests
+and clears the previous company's results. A price series alone does not
+establish forecast, portfolio or news coverage. The dated price header stays
+visible across the investor sections. The four links use URL fragments, so Back, Forward and
 refresh keep the selected section. Vite dev and preview serve the same entry point
 at `/research`. That route keeps the technical dashboard, its navigation and its
-run selector. It provides no access control. The research header links back to
+run selector. Investor pages have no links into research. Hiding links does
+not enforce access control. Coordinate deployment restrictions separately. The research header links back to
 the investor overview. `/research#explanations` opens historical explanations.
 
 1. **Overview** shows the last recorded close, daily change, session details and
@@ -13,20 +19,24 @@ the investor overview. `/research#explanations` opens historical explanations.
    All. Ranges end at the last observation. The daily change uses the previous
    observation from the same run and provider. Missing fields stay unavailable.
    Company and sector labels follow the [PSX OGDC profile](https://dps.psx.com.pk/company/OGDC).
-2. **AI Predictions** (`/#predictions`) separates the validation-selected
+2. **AI Outlook** (`/#predictions`) separates the validation-selected
    forecast from an expandable evaluated session. Show the feature date, estimated
    session date, selected class score and historical accuracy against simple
-   rules. Class 1 means the next close exceeds the feature-day close. Class 0
+   rules. The 0–100% gauge always measures the higher-close class. Within five
+   percentage points of 50%, the label calls out proximity to the boundary.
+   This presentation does not change the classifier decision. Class 1 means the next close exceeds the feature-day close. Class 0
    includes an unchanged close. A stale forecast is historical only.
    The Karachi date determines whether the estimate has passed. Same-day
    estimates have unconfirmed session status. The API
    estimates trading dates from weekdays, without a full exchange holiday calendar.
-3. **AI Performance** (`/#performance`) shows six model portfolios and two
+3. **Performance** (`/#performance`) shows six model portfolios and two
    benchmarks on a shared historical evaluation window. Toggle series, then
    expand the trading rules. Selection, highest model return and smallest model
-   drawdown answer different questions. Net PKR equals ending less starting
+   drawdown answer different questions. Compare the validation pick with the
+   highest holdout balanced accuracy separately. Equal recorded model returns
+   share the same position, including portfolios that made no trades. Net PKR equals ending less starting
    equity, calculated in integer paisa. There are no personal holdings.
-4. **News & Sentiment** (`/#news`) shows up to five linked articles. Counts use
+4. **News** (`/#news`) shows up to five linked articles. Counts use
    only the displayed labelled sample, with at least two scored articles.
    Unscored stories stay unscored. These counts give context and cannot establish
    market sentiment or which inputs the selected model used.
@@ -43,18 +53,18 @@ artifact files or substitute demonstration data.
 
 | Section | Requests and selection |
 | --- | --- |
-| Overview | `/api/v1/vertical-slices`, then `/api/v1/vertical-slices/{run_id}/stocks/OGDC/prices?limit=5000&offset=0` and remaining pages. Choose the latest end date among passing OGDC runs, then latest completion time. A historical snapshot is never a live quote. |
-| Forecast | `/api/v1/predictions/selected/OGDC` without a date. Only verified forecast mode is shown. The API binds a forecast pack to the comparison manifest and selected variant. The overview price is omitted here because the response does not establish an identical price snapshot. |
+| Overview | `/api/v1/vertical-slices`, then `/api/v1/vertical-slices/{run_id}/stocks/{symbol}/prices?limit=5000&offset=0` and remaining pages. Choose the latest end date among passing runs for the chosen symbol, then latest completion time. A historical snapshot is never a live quote. |
+| Forecast | `/api/v1/predictions/selected/{symbol}` without a date. Only verified forecast mode is shown. The API binds a forecast pack to the comparison manifest and selected variant. The market header remains an independent dated snapshot. Invalid probability or classifier evidence returns HTTP 409. Invalid attributions leave the verified forecast intact with a null explanation. |
 | Local explanation | The forecast's own `local_explanation`. Check all 19 features, signed effects, ranks and top eight against the full list. Reconcile the output with the method-specific tolerance. Show up to three largest absolute contributions in percentage points using the recorded method. An explanation retry checks identity against the retained forecast. |
 | Replay | Same prediction endpoint with `?target_date=YYYY-MM-DD` from the shared holdout. Require evaluated mode, selected model, comparison, dates and outcome to agree. Historical XAI stores a signed reconstruction residual. The dated validator checks its sign, magnitude and reconstructed probability. Forecast errors remain nonnegative. |
 | Performance | `/api/v1/unified-comparisons` and `/api/v1/unified-comparisons/{comparison_id}`. Use the configured default or highest discovered ID. The typed comparison loader reads `sources`, `summary`, `prediction-metrics`, `validation-metrics`, `portfolio-metrics`, `prediction-rankings`, `portfolio-rankings`, `common-date-contract` and `confusion-matrices` under that ID. Cross-check each `experiments/{experiment_id}` configuration before comparing portfolios. Paginate `equity-curves` and verify all eight series against the dates, identities and initial and final balances. |
-| News | `/news/OGDC?limit=5` reads the local news database. Only linked articles and HTTP(S) article links are shown. A missing `published_at` remains unknown. `available_at` records availability separately. |
+| News | `/news/{symbol}?limit=5` reads the local news database. Only linked articles and HTTP(S) article links are shown. A missing `published_at` remains unknown. `available_at` records availability separately. |
 
 The overview and chart share one price request. The forecast and explanation
 share a response. Performance and replay share one verified comparison. Curves
 load separately. Missing packs, empty responses, timeouts and validation failures
 leave unrelated sections usable. Retry the affected section after correcting
-configuration. An invalid forecast explanation is withheld independently.
+configuration. Returning to Overview or AI Outlook after a failed forecast also retries the request once. An invalid forecast explanation is withheld independently.
 The app never substitutes a replay for a forecast or splices results from different
 comparison packs.
 
@@ -140,10 +150,14 @@ embedded at build time.
 npm run test
 npm run lint
 VITE_PAISA_API_BASE_URL=http://127.0.0.1:8000 npm run build
-npm run preview
+npm run preview -- --host 127.0.0.1 --port 4173 --strictPort
 ```
 
-Repeat the route checks on port 4173.
+Repeat the route checks on port 4173. Reload an older tab after a rebuild.
+A running preview is independent of the development server on 5173. On macOS
+use `lsof -nP -iTCP:4173 -sTCP:LISTEN` to identify the preview owner. Check
+8000 separately before restarting the API. Use the original linked news
+database above. General articles without company links are excluded.
 
 ## Real-data acceptance after transfer
 

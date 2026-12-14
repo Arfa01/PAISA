@@ -29,13 +29,40 @@ function featureValue(name: string, value: number) {
   return value.toLocaleString("en-US", { maximumSignificantDigits: 9 });
 }
 
+function Gauge({ up, down }: { up: number; down: number }) {
+  // Each point on the upper semicircle represents the probability of class 1.
+  const point = (p: number, radius: number) => [
+    140 - radius * Math.cos(Math.PI * p), 124 - radius * Math.sin(Math.PI * p),
+  ];
+  return <div className="iv-gauge">
+    <svg viewBox="0 0 280 152" role="meter" aria-label="Higher-close probability"
+      aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number((up * 100).toFixed(4))}>
+      {["#c9475a", "#e77976", "#eca78a", "#d6c292", "#c3ced0",
+        "#c3ced0", "#93c6ac", "#58b79b", "#21977a", "#007359"].map((color, i) =>
+        <path key={i} d={"M" + point(i / 10 + 0.004, 103) + " A103 103 0 0 1 " + point((i + 1) / 10 - 0.004, 103)}
+          fill="none" stroke={color} strokeWidth="15" />)}
+      <g transform={`rotate(${up * 180} 140 124)`}>
+        <rect x="22" y="120" width="31" height="8" rx="4" fill="#112e38" stroke="white" strokeWidth="2"/>
+      </g>
+      <g textAnchor="middle" fill="#526570" fontSize="11">
+        <text x="37" y="143">0%</text><text x="140" y="46">50%</text><text x="243" y="143">100%</text>
+        <text x="140" y="95" fontSize="34" fontWeight="700" letterSpacing="-1.6" fill="#102e35">{formatPercent(up)}</text>
+        <text x="140" y="116" fontSize="12">Higher close</text>
+      </g>
+    </svg>
+    <div className="iv-odds"><span>Higher <b>{formatPercent(up)}</b></span>
+      <span>Flat or lower <b>{formatPercent(down)}</b></span></div>
+  </div>;
+}
+
 function Explanation({ result, client }: Props & { client: PaisaApiClient }) {
   const data = result.data;
   const [requested, setRequested] = useState(false);
   // A retry shares the API endpoint but must never replace the displayed prediction.
   const refresh = useResource(useCallback(async (signal: AbortSignal) => {
-    const next = await forecast(client, signal);
-    return next.forecast_id === data?.forecast_id && next.comparison_id === data.comparison_id &&
+    if (!data) return null;
+    const next = await forecast(client, signal, data.ticker);
+    return next.forecast_id === data.forecast_id && next.comparison_id === data.comparison_id &&
       next.selected_model.registered_model_id === data.selected_model.registered_model_id &&
       next.prediction.class_probabilities.up === data.prediction.class_probabilities.up &&
       next.feature_date === data.feature_date && next.target_date === data.target_date &&
@@ -43,21 +70,20 @@ function Explanation({ result, client }: Props & { client: PaisaApiClient }) {
   }, [client, data]), requested && !!data);
   const local = requested ? refresh.data : data?.local_explanation;
   const rows = local?.top_contributions.slice(0, 3) ?? [];
-  return <section className="iv-card">
-    <h2>What shaped this forecast?</h2>
+  return <section className="iv-card iv-factors">
+    <h2>Standout factors</h2>
     {rows.length ? <>
-      <p>{local?.explainer_method} · Influence on the model’s estimate of a higher close, in percentage points.</p>
-      {data?.selected_model.algorithm === "lstm" && <small>Values are from the latest session. Each contribution spans the full input window.</small>}
+      <p>Largest effects on the higher-close probability, in percentage points (pp). Values as of {formatDate(data?.feature_date)}.</p>
       <dl>{rows.map(item => <div key={item.rank}>
-        <dt>{label(item.feature_name)}<small>Value · {featureValue(item.feature_name, item.feature_value)}</small></dt>
+        <dt>{label(item.feature_name)}<small>{featureValue(item.feature_name, item.feature_value)} · {item.feature_name.startsWith("ma_")
+          ? "Average closing price" : item.feature_name.startsWith("close_lag_") ? "Earlier session close" : "Model input"}</small></dt>
         <dd className={item.shap_value > 0 ? "gain" : item.shap_value < 0 ? "loss" : ""}>
-          {item.shap_value > 0 ? "Raised" : item.shap_value < 0 ? "Lowered" : "No change"} {Math.abs(item.shap_value * 100).toLocaleString("en-US", {maximumSignificantDigits: 4})} pp
+          {item.shap_value > 0 ? "Raised +" : item.shap_value < 0 ? "Lowered −" : "No change "}{Math.abs(item.shap_value * 100).toLocaleString("en-US", {maximumSignificantDigits: 4})} pp
         </dd>
       </div>)}</dl>
-      <p>These contributions explain the model’s output. They cannot establish what causes prices to move.</p>
+      <small>{local?.explainer_method} · {data?.selected_model.algorithm === "lstm" && "Each effect spans the full input window. "}These effects describe the model. They cannot establish why prices moved.</small>
     </> : <State name="Forecast explanation" resource={!data ? result : requested ? refresh :
       {status: "unavailable", data: null, retry: () => setRequested(true)}} />}
-    <a href="/research#explanations">Explore historical explanations ↗</a>
   </section>;
 }
 
@@ -76,8 +102,8 @@ function Reliability({ data }: { data: SelectedPredictionResponse }) {
       <div><dt>Most common direction</dt><dd>{formatPercent(majority)}</dd></div>
       <div><dt>Repeat previous direction</dt><dd>{formatPercent(previous)}</dd></div>
     </dl>
-    <p>{matched && "At least one simple rule matched or beat this model. "}This period alone cannot establish a dependable advantage.</p>
-    <small>Comparison · {data.comparison_id}</small>
+    <p className="iv-reliability">{matched && "At least one simple rule matched or beat this model. "}This period alone cannot establish a dependable advantage.</p>
+    <details><summary>Evaluation source</summary><small>{data.comparison_id}</small></details>
   </section>;
 }
 
@@ -88,27 +114,38 @@ export function Prediction({ result, brief = false, client }: Props & { brief?: 
   const lag = data?.staleness?.data_age_trading_days;
   const timing = useForecastStatus(data);
   const generated = Date.parse(data?.generated_at ?? "");
-  return <>
-    <section className="iv-card iv-prediction">
-      <h2><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M10 1Q11 10 20 11Q11 12 10 22Q9 12 0 11Q9 10 10 1M20 0Q20 4 24 5Q20 5 20 9Q19 5 15 5Q19 4 20 0"/></svg> {timing ?? "Next-session forecast"}</h2>
-      {data ? <>
-        <p className="iv-kicker">{names[data.selected_model.variant_id as keyof typeof names]} · Selected on validation data</p>
-        <h3>OGDC · {up ? "Higher close" : "Flat or lower close"}</h3>
-        <p>{formatPercent(up ? data.prediction.class_probabilities.up : data.prediction.class_probabilities.down)} model probability · {formatDate(data.target_date)} (estimated)</p>
-        <small>Data through {formatDate(data.feature_date)} · {data.staleness
-          ? (stale ? "Out of date" : "No weekday lag at API check") : "Freshness unavailable"}</small>
+  const scores = data?.prediction.class_probabilities;
+  const provider = data?.data_provider === "pypsx_api" ? "pypsx API" : humanize(data?.data_provider);
+  const summary = <section className="iv-card iv-prediction">
+      <div className="iv-row">
+        <h2>{data ? "AI Outlook" : "Next-session forecast"}</h2>
+        {data && <span className="iv-chip">{data.selected_model.variant_id} · {names[data.selected_model.variant_id as keyof typeof names]}</span>}
+      </div>
+      {data && scores ? <>
+        <small>{timing}</small>
+        <div className="iv-signal">
+          <Gauge up={scores.up} down={scores.down} />
+          <div className="iv-estimate">
+            <small>Estimated session · {formatDate(data.target_date)}</small>
+            <h3>{up ? "Higher close" : "Flat or lower close"}</h3>
+            <p>{formatPercent(data.prediction.confidence)} model probability{Math.abs(scores.up - 0.5) <= 0.05 && " · Near 50%"}</p>
+            <small>Data through {formatDate(data.feature_date)} · {data.staleness
+              ? (stale ? "Out of date" : "No weekday lag") : "Freshness unavailable"}</small>
+            {!brief && <small>Generated {Number.isFinite(generated) ? new Date(generated).toLocaleString("en-GB", {timeZone:"Asia/Karachi"}) + " PKT" : "time unavailable"} · {provider}</small>}
+          </div>
+        </div>
         {stale && <p className="iv-warning">Stale forecast · {lag} trading {lag === 1 ? "day" : "days"} behind. Treat as historical only.</p>}
-        {!brief && <>
-          <p>The model predicted that OGDC would close {up ? "above" : "at or below"} its {formatDate(data.feature_date)} close in the following session. The estimate counts weekdays and may miss exchange holidays.</p>
-          <p>The model score may be uncalibrated. It does not measure historical accuracy, guarantee success or imply a return.</p>
-          <small>Generated {Number.isFinite(generated) ? new Date(generated).toLocaleString("en-GB", {timeZone:"Asia/Karachi"}) + " PKT" : "time unavailable"} · {humanize(data.data_provider)}</small>
-        </>}
+        {brief ? <p className="iv-reliability">Historical accuracy <strong>{formatPercent(data.evaluation.shared_holdout.accuracy)}</strong> · No dependable advantage established.</p> :
+          <p>The validation-selected model predicted that {data.ticker} would close {up ? "above" : "at or below"} its {formatDate(data.feature_date)} close the following session. Weekday estimates may miss exchange holidays. Model probabilities may be uncalibrated and do not predict returns.</p>}
       </> : <State resource={result} name="Next-session forecast" />}
-      {brief && <a href="#predictions">View AI Predictions →</a>}
-    </section>
-    {!brief && <div className="iv-pair"><Explanation key={data?.forecast_id} client={client} result={result} />
+      {brief && <a href="#predictions">Explore AI Outlook →</a>}
+    </section>;
+  if (brief) return summary;
+  return <>
+    <div className="iv-grid iv-outlook">{summary}
       {data ? <Reliability data={data} /> : <section className="iv-card"><h2>Historical accuracy</h2>
-        <p>Compare model accuracy and simple reference rules independently of forecast availability.</p><a href="#performance">View AI Performance →</a></section>}
-    </div>}
+        <p>Explore historical results even when a forecast is unavailable.</p><a href="#performance">View performance →</a></section>}
+    </div>
+    <Explanation key={data?.forecast_id} client={client} result={result} />
   </>;
 }

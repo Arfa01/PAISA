@@ -20,7 +20,7 @@ type Props = { prices: Resource<HistoricalPricesResponse> };
 export function Quote({ prices }: Props) {
   const last = prices.data?.rows.at(-1);
   const previous = prices.data?.rows.at(-2);
-  if (!last) return <State name="Market overview" resource={prices} empty="No verified OGDC prices available." />;
+  if (!last) return <State name="Market overview" resource={prices} empty="No verified prices available." />;
   const change = previous && previous.source === last.source ? Number(last.close) - Number(previous.close) : null;
   const sign = change && change > 0 ? "+" : "";
   return <div className="iv-quote">
@@ -52,27 +52,26 @@ export function MarketChart({ prices }: Props) {
     </div>
     {first && last ? <>
       <small>Daily close · PKR &nbsp; / &nbsp; {formatDate(first.date)} – {formatDate(last.date)}</small>
-      {rows.length > 1 ? <Chart ariaLabel="OGDC daily closing prices in PKR" data={[{
-        type: "scatter", mode: "lines", name: "OGDC", x: rows.map(r => r.date), y: values,
+      {rows.length > 1 ? <Chart ariaLabel={prices.data!.ticker + " daily closing prices in PKR"} data={[{
+        type: "scatter", mode: "lines", name: prices.data!.ticker, x: rows.map(r => r.date), y: values,
         line: { color: "#007b68", width: 2.3 }, fill: "tozeroy", fillcolor: "rgba(20,169,132,0.09)",
         hovertemplate: "PKR %{y:,.2f}<extra></extra>",
       }]} layout={{ yaxis: { range: [min - pad, max + pad], side: "right", fixedrange: true,
         automargin: true, gridcolor: "#e5eae9", nticks: 6 } }} />
         : <div className="iv-state">Only one close in this range.<button onClick={prices.retry}>Retry</button></div>}
       <div className="iv-row iv-foot"><span>{formatInteger(rows.length)} sessions</span>
-        <span>Source · {last.source === "psx_dps" ? "PSX DPS" : humanize(last.source)}</span></div>
+        <span>Source · {last.source === "psx_dps" ? "PSX DPS" : last.source === "pypsx_api" ? "pypsx API" : humanize(last.source)}</span></div>
     </> : <State name="Price history" resource={prices} />}
+    {last && <Session prices={prices} />}
   </section>;
 }
 
-export function Session({ prices }: Props) {
+function Session({ prices }: Props) {
   const row = prices.data?.rows.at(-1);
   const previous = prices.data?.rows.at(-2);
   const price = (v?: string | null) => v ? "PKR " + formatNumber(Number(v)) : "Unavailable";
-  return <section className="iv-card">
-    <h2>Session summary</h2>
-    {row ? <>
-      <small>{formatDate(row.date)}</small>
+  if (!row) return null;
+  return <section className="iv-session" aria-label="Session summary">
       <dl>
         <div><dt>Previous close</dt><dd>{price(previous?.source === row.source ? previous.close : null)}</dd></div>
         <div><dt>Open</dt><dd>{price(row.open)}</dd></div>
@@ -80,7 +79,5 @@ export function Session({ prices }: Props) {
         <div><dt>Low</dt><dd>{price(row.low)}</dd></div>
         <div><dt>Volume</dt><dd>{formatInteger(row.volume)}</dd></div>
       </dl>
-      <small>{prices.data?.source_mode === "verified_legacy_psx_cache" ? "Verified PSX archive" : humanize(prices.data?.source_mode)}</small>
-    </> : <State resource={prices} name="Session data" />}
   </section>;
 }

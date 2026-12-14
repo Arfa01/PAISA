@@ -47,11 +47,16 @@ function Metrics({ row, pack }: { row: UnifiedModelPortfolioMetric | UnifiedBenc
 
 export function Performance({ comparison, curves }: { comparison: Resource<Comparison>; curves: Curves }) {
   const pack = comparison.data;
-  if (!pack) return <section className="iv-card"><h2>AI Performance</h2>
+  if (!pack) return <section className="iv-card"><h2>Performance</h2>
     <State resource={comparison} name="Historical performance" empty="No verified six-model comparison available." /></section>;
   const { config, portfolioMetrics, predictionMetrics } = pack;
   const period = pack.commonDateContract.shared_project_holdout;
   const outcomes = pack.summary.reported_outcomes;
+  const best = outcomes.best_simulated_model_portfolio;
+  const leaders = portfolioMetrics.models.filter(m => m.total_return === best.total_return);
+  const lowest = outcomes.lowest_drawdown_model_portfolio;
+  const safest = portfolioMetrics.models.filter(m => m.maximum_drawdown === lowest.maximum_drawdown);
+  const holdout = outcomes.best_shared_holdout_balanced_accuracy;
   const cost = config.transaction_cost;
   const policy = config.execution_policy;
   return <>
@@ -59,15 +64,18 @@ export function Performance({ comparison, curves }: { comparison: Resource<Compa
       <h2>Historical performance</h2>
       <p>{formatDate(period.target_start)} – {formatDate(period.target_end)} · {period.common_count} evaluated sessions · {formatPkr(config.initial_cash)} per simulated portfolio</p>
       <div className="iv-highlights">
-        <div><small>Selected on validation data</small>{names[outcomes.validation_selected_model.variant_id]}</div>
-        <div><small>Highest model return</small>{names[outcomes.best_simulated_model_portfolio.variant_id]}</div>
-        <div><small>Smallest model drawdown</small>{names[outcomes.lowest_drawdown_model_portfolio.variant_id]}</div>
+        <div><small>Selected on validation data</small>{outcomes.validation_selected_model.variant_id} · {names[outcomes.validation_selected_model.variant_id]}</div>
+        <div><small>Best holdout balanced accuracy</small>{holdout.variant_id} · {formatPercent(holdout.balanced_accuracy)}</div>
+        <div><small>Highest simulated model return</small>{leaders.length > 1 ? leaders.length + " models tied" : best.variant_id} · {formatPercent(best.total_return)}</div>
       </div>
-      <table aria-label="OGDC model and benchmark results">
+      {leaders.length > 1 && <p>{leaders.map(m => m.variant_id).join(", ")} tied for the highest return.
+        {leaders.every(m => m.number_of_trades === 0) && " None of these portfolios made a trade."}</p>}
+      <table aria-label={pack.detail.symbol + " model and benchmark results"}>
         <thead><tr><th>Model or benchmark</th><th>Accuracy</th><th>Balanced accuracy</th><th>Return</th><th>Net gain / loss</th><th>Max drawdown</th><th>Final value</th></tr></thead>
         <tbody>{portfolioMetrics.models.map(row => <Metrics key={row.variant_id} row={row} pack={pack} />)}</tbody>
         <tbody>{portfolioMetrics.benchmarks.map(row => <Metrics key={row.benchmark_id} row={row} pack={pack} />)}</tbody>
       </table>
+      <p>Smallest model drawdown · {safest.map(m => m.variant_id).join(", ")} ({formatPercent(lowest.maximum_drawdown)}).</p>
       <p>Balanced accuracy gives equal weight to higher closes and flat or lower closes, even when one outcome is more common.</p>
       <p>Simple rules for comparison · Most common direction {formatPercent(predictionMetrics.reference_baselines.find(b => b.competitor_id === "majority-class-baseline")?.accuracy)} · Repeat previous direction {formatPercent(predictionMetrics.reference_baselines.find(b => b.competitor_id === "previous-direction-baseline")?.accuracy)}</p>
       <p>One previously studied period cannot establish a dependable edge. Past simulated returns do not predict future returns.</p>

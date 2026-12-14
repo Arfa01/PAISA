@@ -305,6 +305,12 @@ def _make_sealed_forecast_pack(
     pack_dir.mkdir(parents=True, exist_ok=True)
     prob_down = round(1.0 - probability_up, 6)
     pred_cls = 1 if probability_up >= 0.5 else 0
+    features = sorted(TECHNICAL_FEATURE_COLUMNS, key=lambda name: (name != "close_lag_1", name))
+    contributions = [
+        {"feature_name": name, "feature_value": 290.69, "rank": i,
+         "shap_value": probability_up - 0.5 if i == 1 else 0.0}
+        for i, name in enumerate(features, 1)
+    ]
     forecast_doc = {
         "schema_version": SCHEMA_VERSION,
         "artifact_type": ARTIFACT_TYPE,
@@ -347,23 +353,9 @@ def _make_sealed_forecast_pack(
             "explainer_method": "Expected Gradients (LSTM)" if algorithm == "lstm" else "Tree SHAP",
             "expected_value": 0.5,
             "probability_up": probability_up,
-            "additivity_error": 1e-6,
-            "top_contributions": [
-                {
-                    "feature_name": "close_lag_1",
-                    "feature_value": 290.69,
-                    "shap_value": round(probability_up - 0.5, 6),
-                    "rank": 1,
-                }
-            ],
-            "contributions": [
-                {
-                    "feature_name": "close_lag_1",
-                    "feature_value": 290.69,
-                    "shap_value": round(probability_up - 0.5, 6),
-                    "rank": 1,
-                }
-            ],
+            "additivity_error": 0.0,
+            "top_contributions": contributions[:8],
+            "contributions": contributions,
             "interpretation_policy": "Attributions describe model behaviour.",
         },
         "disclaimer": ACADEMIC_DISCLAIMER,
@@ -460,6 +452,7 @@ def test_selection_follows_results_file_without_code_changes(tmp_path, monkeypat
     assert b2["selected_model"]["variant_id"] == "M-002"
     assert b2["selected_model"]["algorithm"] == "random_forest"
     assert b2["prediction"]["class_probabilities"]["up"] == 0.58
+    assert b2["local_explanation"]["explainer_method"] == "Tree SHAP"
 
 
 def test_offline_tree_forecast_reproduces_stored_probability_and_forecasts_after_latest_date(
@@ -791,3 +784,80 @@ def test_replay_preserves_classifier_tie_policy_before_rounding(tmp_path, monkey
     probabilities = prediction["class_probabilities"]
     assert (probabilities["up"] > probabilities["down"]) == bool(expected)
     assert prediction["confidence"] == max(probabilities.values())
+
+
+def _serve_modified_forecast(tmp_path, monkeypatch, change):
+    comparison = _rename_and_customize_pack(
+        tmp_path / "comparisons", comparison_id="CMP-20261212-120000-OGDC-validation"
+    )
+    folder = _make_sealed_forecast_pack(
+        tmp_path / "forecasts", comparison, forecast_id="FCT-20261214-070000-OGDC",
+        variant_id="M-005", algorithm="lstm",
+    )
+    path = folder / "forecast.json"
+    doc = json.loads(path.read_text())
+    change(doc)
+    _write_json(path, doc, allow_nan=True)
+    manifest_path = folder / "artifact_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["inventory"]["files"][0]["sha256"] = _sha(path)
+    _write_json(manifest_path, manifest)
+    return _setup_env(tmp_path, monkeypatch).get("/api/v1/predictions/selected/OGDC")
+
+
+@pytest.mark.parametrize("change", [
+    {"class_probabilities": {"up": 1.1, "down": -0.1}},
+    {"class_probabilities": {"up": 0.63, "down": 0.42}},
+    {"class_probabilities": {"up": float("nan"), "down": 0.37}},
+    {"confidence": float("inf")}, {"confidence": 0.37}, {"predicted_class": True},
+    {"predicted_class": 0}, {"predicted_direction": "down"}, {"target": "other"},
+    {"class_probabilities": {"up": 0.5, "down": 0.5}, "predicted_class": 0,
+     "predicted_direction": "down", "confidence": 0.5},
+])
+def test_resealed_invalid_prediction_returns_integrity_error(tmp_path, monkeypatch, change):
+    response = _serve_modified_forecast(tmp_path, monkeypatch, lambda doc: doc["prediction"].update(change))
+    assert response.status_code == 409
+
+
+@pytest.mark.parametrize("up", [0.0, 0.49, 0.5, 1.0])
+def test_forecast_threshold_includes_half(tmp_path, monkeypatch, up):
+    def change(doc):
+        doc["prediction"].update(
+            class_probabilities={"up": up, "down": 1 - up}, confidence=max(up, 1 - up),
+            predicted_class=int(up >= 0.5), predicted_direction="up" if up >= 0.5 else "down",
+        )
+
+    response = _serve_modified_forecast(tmp_path, monkeypatch, change)
+    assert response.status_code == 200
+    assert response.json()["prediction"]["predicted_class"] == int(up >= 0.5)
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda x: x.update(explainer_method="Tree SHAP"),
+    lambda x: x["contributions"].pop(),
+    lambda x: x["contributions"][-1].update(feature_name="unknown"),
+    lambda x: x["contributions"][-1].update(feature_name="close_lag_1"),
+    lambda x: x["contributions"][-1].update(feature_value=float("nan")),
+    lambda x: x["contributions"][-1].update(rank=1),
+    lambda x: x["top_contributions"][0].update(shap_value=100),
+    lambda x: x["top_contributions"][0].update(feature_value=0),
+    lambda x: x.update(expected_value=0.6, probability_up=0.73),
+    lambda x: x.update(additivity_error=0.9),
+    lambda x: x.update(expected_value=0.501, additivity_error=0.001),
+    lambda x: x.update(expected_value=0.5001, additivity_error=0),
+])
+def test_invalid_attribution_only_withholds_explanation(tmp_path, monkeypatch, mutate):
+    response = _serve_modified_forecast(tmp_path, monkeypatch, lambda doc: mutate(doc["local_explanation"]))
+    assert response.status_code == 200
+    assert response.json()["prediction"]["confidence"] == 0.63
+    assert response.json()["local_explanation"] is None
+    assert response.json()["explanation_unavailable_reason"]
+
+
+def test_expected_gradients_residual_uses_method_tolerance(tmp_path, monkeypatch):
+    def change(doc):
+        doc["local_explanation"].update(expected_value=0.49993803361, additivity_error=0.00006196639)
+
+    response = _serve_modified_forecast(tmp_path, monkeypatch, change)
+    assert response.status_code == 200
+    assert response.json()["local_explanation"]["additivity_error"] == 0.00006196639

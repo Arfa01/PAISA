@@ -264,7 +264,10 @@ def get_selected_model_prediction(
                 "actual_outcome": None,
                 "parity_check": forecast.get("parity_check"),
                 "local_explanation": local_expl,
-                "explanation_unavailable_reason": None,
+                "explanation_unavailable_reason": (
+                    None if local_expl is not None
+                    else "A verified local explanation is unavailable for this forecast."
+                ),
             }
         )
         return payload

@@ -8,7 +8,7 @@ import { forecastResponseSchema, evaluatedPredictionSchema, selectedPredictionSc
 import { DISCLAIMER, makeExperimentDetail, makeHistoricalPrices, makeMockClient, makeRunList, makeRunListItem, makeUnifiedComparisonData, RUN_ID } from "../test/fixtures";
 import { contributions } from "../test/selectedEvidence";
 import { forecastStatus } from "../utils/forecastTime";
-import { forecast, market, names, validateDirection } from "./data";
+import { discover, forecast, market, names, validateDirection } from "./data";
 
 beforeEach(() => {
   history.replaceState({}, "", "/");
@@ -93,7 +93,7 @@ it("lands on the investor overview, changes real ranges without refetching and p
   expect(screen.getByText("500,000")).toBeVisible();
   expect(screen.getAllByText("Unavailable")).toHaveLength(2);
   expect(screen.queryByLabelText("Analysis run")).toBeNull();
-  expect(screen.getByRole("link",{name:/Research Dashboard/})).toHaveAttribute("href","/research");
+  expect(document.querySelector('a[href^="/research"]')).toBeNull();
   expect(screen.getByTestId("plotly-chart").dataset.plotData).not.toContain("2021-09-16");
   await user.click(screen.getByRole("button",{name:"All"}));
   expect(screen.getByTestId("plotly-chart").dataset.plotData).toContain("2021-09-16");
@@ -101,7 +101,7 @@ it("lands on the investor overview, changes real ranges without refetching and p
     await user.click(screen.getByRole("button",{name}));
     expect(screen.getByText("2 sessions")).toBeVisible();
   }
-  await user.click(screen.getByRole("link",{name:"AI Predictions"}));
+  await user.click(screen.getByRole("link",{name:"AI Outlook"}));
   expect(await screen.findByText("Historical accuracy")).toBeVisible();
   expect(client.getHistoricalPrices).toHaveBeenCalledTimes(1);
   expect(client.getSelectedPrediction).toHaveBeenCalledTimes(1);
@@ -133,8 +133,8 @@ it("keeps non-increase, estimated probability, historical reliability and attrib
   const {mount} = setup("/#predictions");
   mount();
   expect(await screen.findByText(/at or below/)).toBeVisible();
-  for (const text of [/60.00% model probability/, /Stale forecast/, /Expected Gradients/, /Raised 2 pp/,
-    /Lowered 12 pp/, /Relative strength index/, "45.00%", "55.00%", "50.00%"]) {
+  for (const text of [/60.00% model probability/, /Stale forecast/, /Expected Gradients/, /Raised \+2 pp/,
+    /Lowered −12 pp/, /Relative strength index/, "45.00%", "55.00%", "50.00%"]) {
     expect(screen.getByText(text)).toBeVisible();
   }
   expect(screen.getByText(/full input window/)).toBeVisible();
@@ -314,9 +314,9 @@ it("requires affirmative numerical parity, real providers and matching model lin
   ];
   for (const mutation of bad) {
     client.getSelectedPrediction.mockResolvedValueOnce({...next,...mutation});
-    await expect(forecast(client, signal)).rejects.toThrow();
+    await expect(forecast(client, signal, "OGDC")).rejects.toThrow();
   }
-  await expect(forecast(client, signal)).resolves.toMatchObject({mode:"forecast"});
+  await expect(forecast(client, signal, "OGDC")).resolves.toMatchObject({mode:"forecast"});
 });
 
 it("reconciles all feature values, ordering, ties and residuals independently of the forecast", async () => {
@@ -376,7 +376,7 @@ it("rejects wrong replay classes, direction, probability, confidence and correct
   ] as const) {
     const bad = {...replay, prediction:{...p,...change}};
     expect(evaluatedPredictionSchema.safeParse(bad).success).toBe(false);
-    expect(() => validateDirection(bad)).toThrow();
+    expect(() => validateDirection(bad, "OGDC")).toThrow();
   }
   expect(evaluatedPredictionSchema.safeParse({...replay,
     actual_outcome:{...replay.actual_outcome,prediction_correct:false}}).success).toBe(false);
@@ -393,20 +393,21 @@ it("accepts live pypsx but rejects unsupported modes, mixed providers and revers
   const runs = vi.mocked(client.listRuns);
   for (const source_mode of ["unknown", "demo", "generated", ""]) {
     runs.mockResolvedValueOnce(makeRunList([{...live,source_mode}]));
-    await expect(market(client,signal)).resolves.toBeNull();
+    expect((await discover(client, signal)).size).toBe(0);
   }
   runs.mockResolvedValue(makeRunList([live]));
+  expect((await discover(client, signal)).get("OGDC")).toEqual(live);
   const prices = makeHistoricalPrices();
   prices.source_mode = live.source_mode;
   prices.rows.forEach(r => {r.source = "pypsx_api";});
   vi.mocked(client.getHistoricalPrices).mockResolvedValue(prices);
-  await expect(market(client,signal)).resolves.toEqual(prices);
+  await expect(market(client, signal, live)).resolves.toEqual(prices);
   prices.rows.reverse();
-  await expect(market(client,signal)).rejects.toThrow();
+  await expect(market(client, signal, live)).rejects.toThrow();
   prices.rows.reverse();
   for (const source of ["", "demo", "unknown", "generated", "psx_dps"]) {
     prices.rows[0]!.source = source;
-    await expect(market(client,signal)).rejects.toThrow();
+    await expect(market(client, signal, live)).rejects.toThrow();
   }
 });
 
@@ -421,4 +422,110 @@ it("labels ingestion separately from publication and never scores a missing labe
   expect(screen.getByText(/Published 21 Oct 2026/)).toBeVisible();
   expect(screen.queryByText(/Published 23 Oct/)).toBeNull();
   expect(screen.getAllByText("Sentiment unavailable")).toHaveLength(2);
+});
+
+it("discovers only verified stocks, selects OGDC first and clears prior requests on a switch", async () => {
+  const { client, mount, user } = setup();
+  const other = makeRunListItem("VSL-TEST-OTHER", "TEST");
+  const run = makeRunListItem();
+  const failed = { ...other, symbol: "BAD", status: "FAIL" };
+  vi.mocked(client.listRuns).mockResolvedValue(makeRunList([
+    other, failed, run, { ...run, run_id: "VSL-OLDER", completed_at: "2026-01-01T00:00:00Z" },
+  ]));
+  vi.mocked(client.getHistoricalPrices).mockImplementation(async (id, _signal, symbol) => ({
+    ...makeHistoricalPrices(id), ticker: symbol!,
+  }));
+  client.getNews.mockImplementationOnce(() => new Promise(() => {}));
+  mount();
+  await screen.findByRole("meter");
+  expect(client.getHistoricalPrices).toHaveBeenCalledWith(RUN_ID, expect.any(AbortSignal), "OGDC");
+  const pending = client.getNews.mock.calls[0]![2] as AbortSignal;
+  await user.click(screen.getByText("Find a stock"));
+  expect(screen.getByText("2 verified stocks")).toBeVisible();
+  const search = screen.getByRole("searchbox");
+  await user.type(search, "BAD");
+  expect(screen.getByText("No supported stocks match.")).toBeVisible();
+  await user.clear(search);
+  await user.type(search, "tes");
+  await user.click(screen.getByRole("button", { name: /TEST/ }));
+  expect(pending.aborted).toBe(true);
+  expect(await screen.findByRole("heading", { name: /TEST PSX/ })).toBeVisible();
+  expect(client.getHistoricalPrices).toHaveBeenLastCalledWith(other.run_id, expect.any(AbortSignal), "TEST");
+  expect(client.getNews).toHaveBeenLastCalledWith("TEST", 5, expect.any(AbortSignal));
+  expect(client.getSelectedPrediction).toHaveBeenLastCalledWith("TEST", undefined, expect.any(AbortSignal));
+  expect(screen.queryByRole("meter")).toBeNull();
+  expect(await screen.findByText("Next-session forecast currently unavailable.")).toBeVisible();
+  await user.click(screen.getByRole("link", { name: "Performance" }));
+  expect(await screen.findByText(/No verified six-model comparison/)).toBeVisible();
+  expect(client.getUnifiedComparisonData).not.toHaveBeenCalled();
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.getByRole("heading", { name: /TEST PSX/ })).toBeVisible();
+});
+
+it("recovers a failed overview forecast once when entering AI Outlook", async () => {
+  const { client, mount, user } = setup();
+  client.getSelectedPrediction.mockRejectedValueOnce(new ApiError("missing", "http", 409));
+  mount();
+  await screen.findByText("Next-session forecast currently unavailable.");
+  await user.click(screen.getByRole("link", { name: "AI Outlook" }));
+  expect(await screen.findByRole("meter")).toHaveAttribute("aria-valuenow", "40");
+  expect(client.getSelectedPrediction).toHaveBeenCalledTimes(2);
+  expect(document.querySelector('a[href^="/research"]')).toBeNull();
+});
+
+it.each([0, 0.4, 0.5, 0.536676, 1])("maps upward probability %s to the full gauge", async up => {
+  const { client, mount } = setup("/#predictions");
+  const next = nextSession();
+  next.local_explanation = null;
+  next.prediction = {
+    ...next.prediction, class_probabilities: {up, down: 1-up}, predicted_class: up >= 0.5 ? 1 : 0,
+    predicted_direction: up >= 0.5 ? "up" : "down", confidence: Math.max(up, 1-up),
+  };
+  client.getSelectedPrediction.mockResolvedValue(next);
+  mount();
+  const meter = await screen.findByRole("meter", {name: "Higher-close probability"});
+  expect(meter).toHaveAttribute("aria-valuenow", String(Number((up * 100).toFixed(4))));
+  expect(meter.querySelector("[transform]")).toHaveAttribute("transform", `rotate(${up * 180} 140 124)`);
+  expect(screen.getByText("Flat or lower")).toBeVisible();
+  if (up === 0.536676) expect(screen.getByText(/Near 50%/)).toBeVisible();
+  expect(document.querySelector('a[href^="/research"]')).toBeNull();
+});
+
+it("identifies the December 14 estimate as historical on December 15 in Karachi", async () => {
+  const { client, mount } = setup("/#predictions");
+  const next = nextSession();
+  next.feature_date = next.latest_data_date = "2026-12-11";
+  next.target_date = next.estimated_next_session_date = "2026-12-14";
+  next.generated_at = "2026-12-14T06:33:32Z";
+  next.staleness = { ...next.staleness!, last_trading_day: next.feature_date,
+    data_age_trading_days: 0, is_data_stale: false };
+  client.getSelectedPrediction.mockResolvedValue(next);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-12-14T19:00:00Z"));
+    mount();
+    expect(await screen.findByText("Historical forecast")).toBeVisible();
+    expect(screen.getByText(/Estimated session · 14 Dec 2026/)).toBeVisible();
+    expect(screen.queryByText(/Upcoming/)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reports every no-trade leader separately from validation and holdout results", async () => {
+  const { pack, mount, points } = setup("/#performance");
+  const tied = ["M-001", "M-002", "M-003", "M-004"];
+  for (const row of pack.portfolioMetrics.models.filter(m => tied.includes(m.variant_id))) {
+    Object.assign(row, { total_return: 0, number_of_trades: 0, ending_equity: row.initial_equity, maximum_drawdown: 0 });
+    points.filter(p => p.series_id === row.variant_id).forEach(p => { p.total_equity = row.initial_equity; });
+  }
+  const results = pack.summary.reported_outcomes;
+  for (const outcome of [results.best_simulated_model_portfolio, results.lowest_drawdown_model_portfolio]) {
+    Object.assign(outcome, {total_return: 0, maximum_drawdown: 0, ending_equity: "100000.00"});
+  }
+  mount();
+  expect(await screen.findByText(/4 models tied · 0.00%/)).toBeVisible();
+  expect(screen.getByText(/M-001, M-002, M-003, M-004 tied/)).toHaveTextContent(/None .* made a trade/);
+  expect(screen.getByText("Best holdout balanced accuracy").parentElement).toHaveTextContent("M-006");
+  expect(screen.getByText("Selected on validation data").parentElement).toHaveTextContent("M-001");
 });

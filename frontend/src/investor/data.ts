@@ -1,7 +1,12 @@
 import { ApiError, type PaisaApiClient } from "../api/client";
-import type { SelectedPredictionResponse, UnifiedModelVariant } from "../api/types";
+import type { SelectedPredictionResponse, UnifiedModelVariant, VerticalSliceListItem } from "../api/types";
 import { consistentDirection, forecastResponseSchema, realPriceProvider } from "../api/schemas";
 import { parsePkrMinorUnits } from "../utils/format";
+
+export const defaultSymbol = "OGDC";
+export const companies = new Map([
+  [defaultSymbol, { name: "Oil & Gas Development Company Limited", sector: "Oil & Gas Exploration" }],
+]);
 
 export const names: Record<UnifiedModelVariant, string> = {
   "M-001": "Baseline Random Forest", "M-002": "Conservative Random Forest",
@@ -21,13 +26,21 @@ const sources = new Map([
   ["cached_real_fallback", realPriceProvider.options],
 ]);
 
-export async function market(client: PaisaApiClient, signal: AbortSignal) {
+export async function discover(client: PaisaApiClient, signal: AbortSignal) {
   const list = await client.listRuns(signal);
-  const run = list.rows.filter(r => r.symbol === "OGDC" && r.status === "PASS" && sources.has(r.source_mode))
-    .sort((a, b) => b.data_date_range.end.localeCompare(a.data_date_range.end) ||
-      b.completed_at.localeCompare(a.completed_at))[0];
-  if (!run) return null;
-  const history = await client.getHistoricalPrices(run.run_id, signal);
+  const runs = new Map<string, VerticalSliceListItem>();
+  const eligible = list.rows.filter(r => r.status === "PASS" && sources.has(r.source_mode) &&
+    /^[A-Z0-9][A-Z0-9._-]{0,15}$/.test(r.symbol));
+  eligible.sort((a, b) => b.data_date_range.end.localeCompare(a.data_date_range.end) ||
+    b.completed_at.localeCompare(a.completed_at));
+  for (const run of eligible) {
+    if (!runs.has(run.symbol)) runs.set(run.symbol, run);
+  }
+  return runs;
+}
+
+export async function market(client: PaisaApiClient, signal: AbortSignal, run: VerticalSliceListItem) {
+  const history = await client.getHistoricalPrices(run.run_id, signal, run.symbol);
   const provider = history.rows[0]?.source;
   const rows = history.rows;
   check(history.run_id === run.run_id && history.ticker === run.symbol &&
@@ -38,18 +51,18 @@ export async function market(client: PaisaApiClient, signal: AbortSignal) {
   return history.rows.length ? history : null;
 }
 
-export function validateDirection(data: SelectedPredictionResponse) {
+export function validateDirection(data: SelectedPredictionResponse, symbol: string) {
   const { prediction: p, selected_model: model } = data;
-  check(data.ticker === "OGDC" && data.verification_status === "PASS" &&
+  check(data.ticker === symbol && data.verification_status === "PASS" &&
     Object.hasOwn(names, model.variant_id) && !!model.registered_model_id &&
     !!data.comparison_id && realPriceProvider.safeParse(data.data_provider).success &&
     p.target === "next_trading_day_direction" && data.feature_date < data.target_date &&
     consistentDirection(data));
 }
 
-export async function forecast(client: PaisaApiClient, signal: AbortSignal) {
-  const data = forecastResponseSchema.parse(await client.getSelectedPrediction("OGDC", undefined, signal));
-  validateDirection(data);
+export async function forecast(client: PaisaApiClient, signal: AbortSignal, symbol: string) {
+  const data = forecastResponseSchema.parse(await client.getSelectedPrediction(symbol, undefined, signal));
+  validateDirection(data, symbol);
   const id = data.comparison_id;
   const [summary, sources] = await Promise.all([
     client.getUnifiedSummary(id, signal), client.getUnifiedSources(id, signal),
@@ -64,12 +77,15 @@ export async function forecast(client: PaisaApiClient, signal: AbortSignal) {
   return data;
 }
 
-export async function comparison(client: PaisaApiClient, signal: AbortSignal) {
+export async function comparison(client: PaisaApiClient, signal: AbortSignal, symbol: string) {
   const inventory = await client.listUnifiedComparisons(signal);
-  const id = inventory.default_comparison_id ?? inventory.rows.map(r => r.comparison_id).sort().at(-1);
+  const ids = inventory.rows.filter(r => r.symbol === symbol && r.status === "PASS").map(r => r.comparison_id);
+  const id = inventory.default_comparison_id && ids.includes(inventory.default_comparison_id)
+    ? inventory.default_comparison_id : ids.sort().at(-1);
   if (!id) return null;
   const data = await client.getUnifiedComparisonData(id, signal);
   const { detail, portfolioMetrics, predictionMetrics, summary } = data;
+  check(detail.symbol === symbol && summary.symbol === symbol);
   const period = data.commonDateContract.shared_project_holdout;
   const keys = period.common_keys;
   check(keys[0]?.feature_date === period.feature_start && keys[0]?.target_date === period.target_start &&

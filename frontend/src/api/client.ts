@@ -967,8 +967,8 @@ export class PaisaApiClient {
   async getHistoricalPrices(
     runId: string,
     signal?: AbortSignal,
+    ticker = "OGDC",
   ): Promise<HistoricalPricesResponse> {
-    const ticker = "OGDC";
     let firstPage: HistoricalPricesPageResponse | undefined;
     let contextFingerprint: string | undefined;
     const { rows, total } = await this.collectPages(

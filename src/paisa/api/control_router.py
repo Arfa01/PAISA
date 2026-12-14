@@ -9,7 +9,9 @@ Academic simulation; not financial advice.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import json
 import os
 from pathlib import Path
 import re
@@ -43,13 +45,16 @@ from paisa.control.secrets_store import (
     SecretsNotConfiguredError,
     SecretsStoreError,
 )
-from paisa.control.store import ControlStore
+from paisa.control.store import ControlStore, JobAlreadyActiveError
+from paisa.control.worker import JobType
 from paisa.experiments.sentiment_experiment import ACADEMIC_DISCLAIMER
 
 router = APIRouter(prefix="/api/v1", tags=["control-v1"])
 
 _TICKER_RE = re.compile(r"^[A-Z0-9]{2,12}$")
 _HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_CMP_ID_RE = re.compile(r"^CMP-[A-Za-z0-9._-]{4,80}$")
+_JOB_ID_RE = re.compile(r"^JOB-\d{8}-\d{6}-[0-9a-f]{6}$")
 
 
 def _store() -> ControlStore:
@@ -138,6 +143,38 @@ class SecretsUpdateRequest(BaseModel):
             if not v.strip() or any(ord(ch) < 32 for ch in v):
                 raise ValueError(f"Secret '{k}' must be a non-empty printable string.")
         return value
+
+
+class JobCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_type: JobType
+    ticker: str | None = None
+
+    @field_validator("ticker")
+    @classmethod
+    def _validate_ticker(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        sym = value.strip().upper()
+        if not _TICKER_RE.fullmatch(sym):
+            raise ValueError(f"Invalid PSX ticker symbol: {value!r}")
+        return sym
+
+
+class PromoteRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    comparison_run_id: str = Field(min_length=8, max_length=96)
+    enqueue_forecast_rebuild: bool = True
+
+    @field_validator("comparison_run_id")
+    @classmethod
+    def _validate_cmp_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not _CMP_ID_RE.fullmatch(cleaned):
+            raise ValueError("Invalid comparison run identifier.")
+        return cleaned
 
 
 # ---- Authentication endpoints ----
@@ -413,3 +450,273 @@ def get_admin_audit(
 ) -> dict[str, Any]:
     entries = _store().list_audit_log(limit=limit)
     return {"total": len(entries), "entries": entries, "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+# ---- Phase 2: Admin job queue (fixed allowlist, single-job lock) ----
+
+
+@router.get("/admin/jobs")
+def list_admin_jobs(
+    limit: int = Query(default=20, ge=1, le=100),
+    _session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    jobs = _store().list_jobs(limit=limit)
+    return {
+        "total": len(jobs),
+        "allowed_job_types": [item.value for item in JobType],
+        "jobs": jobs,
+        "disclaimer": ACADEMIC_DISCLAIMER,
+    }
+
+
+@router.post("/admin/jobs", status_code=202)
+def create_admin_job(
+    payload: JobCreateRequest,
+    request: Request,
+    session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    store = _store()
+    params: dict[str, Any] = {}
+    if payload.ticker is not None:
+        params["ticker"] = payload.ticker
+    try:
+        job = store.enqueue_job(
+            job_type=payload.job_type.value,
+            trigger_source="manual",
+            requested_by=session["username"],
+            params=params,
+        )
+    except JobAlreadyActiveError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    store.record_audit(
+        username=session["username"],
+        action="admin.jobs.enqueue",
+        target=job["job_id"],
+        outcome="success",
+        client_ip=get_client_ip(request),
+        detail={"job_type": payload.job_type.value, "params": params},
+    )
+    return {"job": job, "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+@router.get("/admin/jobs/{job_id}")
+def get_admin_job(
+    job_id: str,
+    _session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    if not _JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job identifier.")
+    job = _store().get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    return {"job": job, "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+@router.get("/admin/jobs/{job_id}/logs")
+def get_admin_job_logs(
+    job_id: str,
+    after_seq: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=500),
+    _session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    if not _JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job identifier.")
+    store = _store()
+    job = store.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    logs = store.get_job_logs(job_id, after_seq=after_seq, limit=limit)
+    return {
+        "job_id": job_id,
+        "status": job["status"],
+        "entries": logs,
+        "disclaimer": ACADEMIC_DISCLAIMER,
+    }
+
+
+@router.post("/admin/jobs/{job_id}/cancel")
+def cancel_admin_job(
+    job_id: str,
+    request: Request,
+    session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    if not _JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job identifier.")
+    store = _store()
+    updated = store.request_cancel(job_id)
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+    store.record_audit(
+        username=session["username"],
+        action="admin.jobs.cancel",
+        target=job_id,
+        outcome="success",
+        client_ip=get_client_ip(request),
+        detail={"status": updated["status"]},
+    )
+    return {"job": updated, "disclaimer": ACADEMIC_DISCLAIMER}
+
+
+# ---- Phase 2: Manual candidate model promotion ----
+
+
+def _comparison_root() -> Path | None:
+    raw = os.getenv("PAISA_UNIFIED_COMPARISON_ROOT")
+    return Path(raw) if raw else None
+
+
+def _verify_comparison_manifest(run_dir: Path) -> dict[str, Any]:
+    """Verify SHA-256 inventory of a ``CMP-*`` directory (fail-closed)."""
+    if not run_dir.is_dir() or run_dir.is_symlink():
+        raise ValueError("Comparison run directory does not exist.")
+    manifest_path = run_dir / "comparison_manifest.json"
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        raise ValueError("comparison_manifest.json missing.")
+    manifest_bytes = manifest_path.read_bytes()
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
+    if manifest.get("status") != "PASS":
+        raise ValueError(f"Comparison manifest status is not PASS ({manifest.get('status')!r}).")
+
+    # Verify every file listed in sha256_inventory / artifact_inventory if present
+    inventory = manifest.get("artifact_inventory") or manifest.get("files") or []
+    if isinstance(inventory, dict) and "files" in inventory:
+        inventory = inventory["files"]
+    if not isinstance(inventory, list) or not inventory:
+        raise ValueError("Comparison manifest is missing SHA-256 artifact inventory.")
+    for item in inventory:
+        if not isinstance(item, dict) or "path" not in item or "sha256" not in item:
+            raise ValueError("Malformed inventory entry in comparison manifest.")
+        rel = Path(str(item["path"]))
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError(f"Unsafe relative path in inventory: {rel}")
+        target = run_dir / rel
+        if not target.is_file() or target.is_symlink():
+            raise ValueError(f"Missing inventoried file: {rel}")
+        actual_sha = hashlib.sha256(target.read_bytes()).hexdigest()
+        if actual_sha != str(item["sha256"]):
+            raise ValueError(f"SHA-256 mismatch for {rel}")
+
+    return {
+        "run_id": run_dir.name,
+        "manifest_sha256": manifest_sha256,
+        "status": manifest.get("status"),
+        "created_at_utc": manifest.get("created_at_utc") or manifest.get("completed_at_utc"),
+        "ticker": manifest.get("ticker") or manifest.get("symbol"),
+        "selected_model": manifest.get("selected_model"),
+    }
+
+
+@router.get("/admin/runs")
+def list_admin_comparison_runs(
+    _session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    root = _comparison_root()
+    store = _store()
+    active_ptr = store.get_active_pointer("active_comparison")
+    active_id = (
+        active_ptr["run_id"]
+        if active_ptr is not None
+        else os.getenv("PAISA_DEFAULT_UNIFIED_COMPARISON_RUN_ID")
+    )
+
+    runs: list[dict[str, Any]] = []
+    if root is not None and root.is_dir():
+        for child in sorted(root.iterdir(), key=lambda p: p.name, reverse=True):
+            if not child.is_dir() or child.is_symlink() or not _CMP_ID_RE.fullmatch(child.name):
+                continue
+            try:
+                info = _verify_comparison_manifest(child)
+                runs.append(
+                    {
+                        **info,
+                        "verified": True,
+                        "is_active": child.name == active_id,
+                        "error": None,
+                    }
+                )
+            except Exception as exc:
+                runs.append(
+                    {
+                        "run_id": child.name,
+                        "manifest_sha256": None,
+                        "status": "INTEGRITY_ERROR",
+                        "created_at_utc": None,
+                        "ticker": None,
+                        "selected_model": None,
+                        "verified": False,
+                        "is_active": child.name == active_id,
+                        "error": str(exc),
+                    }
+                )
+
+    return {
+        "active_comparison_run_id": active_id,
+        "promoted_at_utc": active_ptr["promoted_at_utc"] if active_ptr else None,
+        "promoted_by": active_ptr["promoted_by"] if active_ptr else None,
+        "runs": runs,
+        "disclaimer": ACADEMIC_DISCLAIMER,
+    }
+
+
+@router.post("/admin/active-run")
+def promote_active_comparison_run(
+    payload: PromoteRunRequest,
+    request: Request,
+    session: dict[str, Any] = Depends(require_admin_session),
+) -> dict[str, Any]:
+    root = _comparison_root()
+    if root is None or not root.is_dir():
+        raise HTTPException(status_code=404, detail="Unified comparison root is not configured.")
+    run_dir = root / payload.comparison_run_id
+    if not run_dir.exists():
+        raise HTTPException(
+            status_code=404,
+            detail=f"Comparison run '{payload.comparison_run_id}' not found.",
+        )
+
+    try:
+        verified = _verify_comparison_manifest(run_dir)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot promote unverified comparison run: {exc}",
+        ) from exc
+
+    store = _store()
+    pointer = store.set_active_pointer(
+        pointer_name="active_comparison",
+        run_id=verified["run_id"],
+        manifest_sha256=verified["manifest_sha256"],
+        promoted_by=session["username"],
+    )
+
+    queued_job: dict[str, Any] | None = None
+    if payload.enqueue_forecast_rebuild:
+        try:
+            queued_job = store.enqueue_job(
+                job_type=JobType.REBUILD_FORECAST_ONLY.value,
+                trigger_source="promote",
+                requested_by=session["username"],
+                params={"comparison_run_id": verified["run_id"]},
+            )
+        except JobAlreadyActiveError:
+            queued_job = None
+
+    store.record_audit(
+        username=session["username"],
+        action="admin.active_run.promote",
+        target=verified["run_id"],
+        outcome="success",
+        client_ip=get_client_ip(request),
+        detail={
+            "manifest_sha256": verified["manifest_sha256"],
+            "forecast_rebuild_job_id": queued_job["job_id"] if queued_job else None,
+        },
+    )
+    return {
+        "active_pointer": pointer,
+        "forecast_rebuild_job": queued_job,
+        "disclaimer": ACADEMIC_DISCLAIMER,
+    }

@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import secrets
 import sqlite3
 from typing import Any, Iterator
 
@@ -18,6 +19,10 @@ DEFAULT_NEWS_SOURCES = {
     "dawn_rss": False,  # Disabled by default: licence review required before public use.
 }
 DEFAULT_STALE_THRESHOLD_DAYS = 2
+
+
+class JobAlreadyActiveError(RuntimeError):
+    """Raised when a job is enqueued while another job is queued or running."""
 
 
 def utc_now_iso() -> str:
@@ -446,3 +451,209 @@ class ControlStore:
         result = self.get_active_pointer(pointer_name)
         assert result is not None
         return result
+
+    # ---- Jobs & logs (Phase 2 single-job queue) ----
+
+    @staticmethod
+    def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item["params"] = json.loads(item.pop("params_json"))
+        raw_summary = item.pop("summary_json")
+        item["summary"] = json.loads(raw_summary) if raw_summary else None
+        item["cancel_requested"] = bool(item["cancel_requested"])
+        return item
+
+    def enqueue_job(
+        self,
+        *,
+        job_type: str,
+        trigger_source: str,
+        requested_by: str,
+        params: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Atomically enqueue a job if no other job is queued or running."""
+        now_dt = datetime.now(timezone.utc)
+        job_id = f"JOB-{now_dt.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+        now_iso = now_dt.isoformat()
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            active = conn.execute(
+                "SELECT job_id, job_type, status FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
+            ).fetchone()
+            if active is not None:
+                conn.execute("ROLLBACK;")
+                raise JobAlreadyActiveError(
+                    f"Job '{active['job_id']}' ({active['job_type']}) is already {active['status']}."
+                )
+            conn.execute(
+                """
+                INSERT INTO jobs (
+                    job_id, job_type, status, trigger_source, requested_by,
+                    params_json, created_at_utc, cancel_requested
+                ) VALUES (?, ?, 'queued', ?, ?, ?, ?, 0)
+                """,
+                (
+                    job_id,
+                    job_type,
+                    trigger_source,
+                    requested_by,
+                    json.dumps(params or {}, sort_keys=True),
+                    now_iso,
+                ),
+            )
+            conn.execute("COMMIT;")
+            row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            assert row is not None
+            return self._row_to_job(row)
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.close()
+
+    def claim_next_queued_job(self) -> dict[str, Any] | None:
+        """Atomically claim the oldest queued job if none is currently running."""
+        now_iso = utc_now_iso()
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            running = conn.execute("SELECT job_id FROM jobs WHERE status = 'running' LIMIT 1").fetchone()
+            if running is not None:
+                conn.execute("ROLLBACK;")
+                return None
+            queued = conn.execute(
+                "SELECT job_id FROM jobs WHERE status = 'queued' ORDER BY created_at_utc ASC LIMIT 1"
+            ).fetchone()
+            if queued is None:
+                conn.execute("ROLLBACK;")
+                return None
+            job_id = queued["job_id"]
+            conn.execute(
+                "UPDATE jobs SET status = 'running', started_at_utc = ? WHERE job_id = ?",
+                (now_iso, job_id),
+            )
+            conn.execute("COMMIT;")
+            row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            return self._row_to_job(row) if row is not None else None
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.close()
+
+    def complete_job(
+        self,
+        job_id: str,
+        *,
+        status: str,
+        summary: dict[str, Any] | None = None,
+        error_message: str | None = None,
+    ) -> dict[str, Any] | None:
+        if status not in {"succeeded", "failed", "cancelled"}:
+            raise ValueError(f"Invalid terminal job status: {status!r}")
+        now_iso = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE jobs
+                SET status = ?,
+                    finished_at_utc = ?,
+                    summary_json = ?,
+                    error_message = ?
+                WHERE job_id = ?
+                """,
+                (
+                    status,
+                    now_iso,
+                    json.dumps(summary) if summary is not None else None,
+                    error_message,
+                    job_id,
+                ),
+            )
+            row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return self._row_to_job(row) if row is not None else None
+
+    def request_cancel(self, job_id: str) -> dict[str, Any] | None:
+        now_iso = utc_now_iso()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            if row is None:
+                return None
+            if row["status"] == "queued":
+                conn.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'cancelled',
+                        cancel_requested = 1,
+                        finished_at_utc = ?,
+                        error_message = 'Cancelled before execution.'
+                    WHERE job_id = ?
+                    """,
+                    (now_iso, job_id),
+                )
+            elif row["status"] == "running":
+                conn.execute(
+                    "UPDATE jobs SET cancel_requested = 1 WHERE job_id = ?",
+                    (job_id,),
+                )
+            updated = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return self._row_to_job(updated) if updated is not None else None
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+        return self._row_to_job(row) if row is not None else None
+
+    def list_jobs(self, *, limit: int = 20) -> list[dict[str, Any]]:
+        clamped = max(1, min(100, int(limit)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at_utc DESC LIMIT ?",
+                (clamped,),
+            ).fetchall()
+        return [self._row_to_job(row) for row in rows]
+
+    def append_job_log(self, job_id: str, *, level: str, message: str) -> int:
+        now_iso = utc_now_iso()
+        with self._connect() as conn:
+            max_row = conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS max_seq FROM job_logs WHERE job_id = ?",
+                (job_id,),
+            ).fetchone()
+            next_seq = int(max_row["max_seq"]) + 1 if max_row is not None else 1
+            conn.execute(
+                """
+                INSERT INTO job_logs (job_id, seq, timestamp_utc, level, message)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (job_id, next_seq, now_iso, level.upper(), message),
+            )
+        return next_seq
+
+    def get_job_logs(
+        self, job_id: str, *, after_seq: int = 0, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        clamped = max(1, min(500, int(limit)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT seq, timestamp_utc, level, message
+                FROM job_logs
+                WHERE job_id = ? AND seq > ?
+                ORDER BY seq ASC
+                LIMIT ?
+                """,
+                (job_id, int(after_seq), clamped),
+            ).fetchall()
+        return [dict(row) for row in rows]

@@ -2,6 +2,31 @@ import type { ZodType } from "zod";
 
 import { containsProhibitedPublicArtifactText } from "./publicText";
 import {
+  adminJobListSchema,
+  adminJobLogsSchema,
+  adminJobSingleSchema,
+  adminPromoteResponseSchema,
+  adminRunsListSchema,
+  adminScheduleSchema,
+  adminSecretsStatusSchema,
+  adminSettingsSchema,
+  authSessionSchema,
+  loginResponseSchema,
+  logoutResponseSchema,
+  systemFreshnessSchema,
+  type AdminJob,
+  type AdminJobList,
+  type AdminJobLogs,
+  type AdminPromoteResponse,
+  type AdminRunsList,
+  type AdminSchedule,
+  type AdminSecretsStatus,
+  type AdminSettings,
+  type AuthSession,
+  type LoginResponse,
+  type SystemFreshness,
+} from "./controlSchemas";
+import {
   experimentComparisonListSchema,
   experimentComparisonPackSchema,
   type ExperimentComparisonList,
@@ -114,9 +139,12 @@ export class ApiError extends Error {
 }
 
 function safeHttpMessage(status: number): string {
+  if (status === 401) return "Dashboard sign-in required.";
+  if (status === 403) return "Request rejected (CSRF or permission check failed).";
   if (status === 404) return "The requested PAISA result was not found.";
-  if (status === 409) return "The PAISA result is not ready or failed integrity checks.";
+  if (status === 409) return "The PAISA result is not ready, failed integrity checks, or another job is active.";
   if (status === 422) return "The PAISA API rejected the request parameters.";
+  if (status === 429) return "Too many attempts. Please wait and try again.";
   return `The PAISA API returned HTTP ${status}.`;
 }
 
@@ -203,9 +231,15 @@ function normalizeBaseUrl(value: string): string {
 }
 
 export function configuredApiBaseUrl(): string {
-  return normalizeBaseUrl(
-    import.meta.env.VITE_PAISA_API_BASE_URL ?? "http://127.0.0.1:8000",
-  );
+  const explicit = import.meta.env.VITE_PAISA_API_BASE_URL;
+  if (explicit !== undefined && explicit !== "") {
+    return normalizeBaseUrl(explicit);
+  }
+  const viteBase = import.meta.env.BASE_URL ?? "/";
+  if (viteBase && viteBase !== "/") {
+    return normalizeBaseUrl(viteBase);
+  }
+  return normalizeBaseUrl("http://127.0.0.1:8000");
 }
 
 export class PaisaApiClient {
@@ -239,6 +273,7 @@ export class PaisaApiClient {
 
     try {
       const response = await fetch(`${this.baseUrl}${path}`, {
+        credentials: "include",
         headers: { Accept: "application/json" },
         signal: controller.signal,
       });
@@ -1177,6 +1212,225 @@ export class PaisaApiClient {
       ? `/api/v1/experiment-comparisons/${encodeURIComponent(runId)}`
       : "/api/v1/experiment-comparisons/default";
     return this.request(path, experimentComparisonPackSchema, signal);
+  }
+
+  private async mutate<T>(
+    path: string,
+    method: "POST" | "PUT",
+    body: unknown,
+    schema: ZodType<T>,
+    csrfToken?: string | null,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    };
+    if (csrfToken) {
+      headers["X-PAISA-CSRF-Token"] = csrfToken;
+    }
+    let response: Response;
+    try {
+      response = await fetch(`${this.baseUrl}${path}`, {
+        method,
+        credentials: "include",
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal,
+      });
+    } catch {
+      throw new ApiError(
+        "Could not reach the PAISA API. Check that the backend is running.",
+        "network",
+      );
+    }
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      throw new ApiError(
+        "The PAISA API returned a non-JSON response.",
+        "malformed",
+        response.status,
+      );
+    }
+    if (!response.ok) {
+      const detail =
+        payload && typeof payload === "object" && "detail" in payload && typeof (payload as { detail: unknown }).detail === "string"
+          ? (payload as { detail: string }).detail
+          : safeHttpMessage(response.status);
+      throw new ApiError(detail, "http", response.status);
+    }
+    const parsed = schema.safeParse(payload);
+    if (!parsed.success) {
+      throw new ApiError(
+        "The PAISA API returned data in an unexpected format.",
+        "malformed",
+        response.status,
+      );
+    }
+    return parsed.data;
+  }
+
+  async getAuthSession(signal?: AbortSignal): Promise<AuthSession> {
+    return this.request("/api/v1/auth/session", authSessionSchema, signal);
+  }
+
+  async login(username: string, password: string, signal?: AbortSignal): Promise<LoginResponse> {
+    return this.mutate(
+      "/api/v1/auth/login",
+      "POST",
+      { username, password },
+      loginResponseSchema,
+      null,
+      signal,
+    );
+  }
+
+  async logout(signal?: AbortSignal): Promise<void> {
+    await this.mutate("/api/v1/auth/logout", "POST", undefined, logoutResponseSchema, null, signal);
+  }
+
+  async getSystemFreshness(signal?: AbortSignal): Promise<SystemFreshness> {
+    return this.request("/api/v1/system/freshness", systemFreshnessSchema, signal);
+  }
+
+  async getAdminSettings(signal?: AbortSignal): Promise<AdminSettings> {
+    return this.request("/api/v1/admin/settings", adminSettingsSchema, signal);
+  }
+
+  async updateAdminSettings(
+    payload: {
+      stocks?: string[];
+      news_sources?: Record<string, boolean>;
+      stale_threshold_trading_days?: number;
+    },
+    csrfToken: string,
+    signal?: AbortSignal,
+  ): Promise<AdminSettings> {
+    return this.mutate(
+      "/api/v1/admin/settings",
+      "PUT",
+      payload,
+      adminSettingsSchema,
+      csrfToken,
+      signal,
+    );
+  }
+
+  async getAdminSchedule(signal?: AbortSignal): Promise<AdminSchedule> {
+    return this.request("/api/v1/admin/schedule", adminScheduleSchema, signal);
+  }
+
+  async updateAdminSchedule(
+    payload: {
+      enabled: boolean;
+      daily_time_pkt: string;
+      retry_time_pkt: string;
+      run_prices_and_forecast: boolean;
+      run_news: boolean;
+      monthly_retrain_enabled: boolean;
+    },
+    csrfToken: string,
+    signal?: AbortSignal,
+  ): Promise<AdminSchedule> {
+    return this.mutate(
+      "/api/v1/admin/schedule",
+      "PUT",
+      payload,
+      adminScheduleSchema,
+      csrfToken,
+      signal,
+    );
+  }
+
+  async getAdminSecretsStatus(signal?: AbortSignal): Promise<AdminSecretsStatus> {
+    return this.request("/api/v1/admin/secrets/status", adminSecretsStatusSchema, signal);
+  }
+
+  async updateAdminSecrets(
+    secrets: Record<string, string>,
+    csrfToken: string,
+    signal?: AbortSignal,
+  ): Promise<AdminSecretsStatus> {
+    return this.mutate(
+      "/api/v1/admin/secrets",
+      "PUT",
+      { secrets },
+      adminSecretsStatusSchema,
+      csrfToken,
+      signal,
+    );
+  }
+
+  async listAdminJobs(limit = 20, signal?: AbortSignal): Promise<AdminJobList> {
+    return this.request(`/api/v1/admin/jobs?limit=${limit}`, adminJobListSchema, signal);
+  }
+
+  async createAdminJob(
+    jobType: string,
+    ticker: string | null,
+    csrfToken: string,
+    signal?: AbortSignal,
+  ): Promise<AdminJob> {
+    const body: Record<string, unknown> = { job_type: jobType };
+    if (ticker) body.ticker = ticker;
+    const resp = await this.mutate(
+      "/api/v1/admin/jobs",
+      "POST",
+      body,
+      adminJobSingleSchema,
+      csrfToken,
+      signal,
+    );
+    return resp.job;
+  }
+
+  async getAdminJobLogs(
+    jobId: string,
+    afterSeq = 0,
+    signal?: AbortSignal,
+  ): Promise<AdminJobLogs> {
+    return this.request(
+      `/api/v1/admin/jobs/${encodeURIComponent(jobId)}/logs?after_seq=${afterSeq}`,
+      adminJobLogsSchema,
+      signal,
+    );
+  }
+
+  async cancelAdminJob(
+    jobId: string,
+    csrfToken: string,
+    signal?: AbortSignal,
+  ): Promise<AdminJob> {
+    const resp = await this.mutate(
+      `/api/v1/admin/jobs/${encodeURIComponent(jobId)}/cancel`,
+      "POST",
+      undefined,
+      adminJobSingleSchema,
+      csrfToken,
+      signal,
+    );
+    return resp.job;
+  }
+
+  async listAdminRuns(signal?: AbortSignal): Promise<AdminRunsList> {
+    return this.request("/api/v1/admin/runs", adminRunsListSchema, signal);
+  }
+
+  async promoteActiveRun(
+    comparisonRunId: string,
+    csrfToken: string,
+    signal?: AbortSignal,
+  ): Promise<AdminPromoteResponse> {
+    return this.mutate(
+      "/api/v1/admin/active-run",
+      "POST",
+      { comparison_run_id: comparisonRunId, enqueue_forecast_rebuild: true },
+      adminPromoteResponseSchema,
+      csrfToken,
+      signal,
+    );
   }
 }
 

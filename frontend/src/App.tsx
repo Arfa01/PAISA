@@ -16,11 +16,14 @@ import type {
   VerticalSliceListResponse,
   VerticalSliceSummaryResponse,
 } from "./api/types";
+import type { AuthSession } from "./api/controlSchemas";
 import { ExperimentView } from "./components/ExperimentView";
 import { ExperimentsExplorerView } from "./components/ExperimentsExplorerView";
 import { ExplanationsView } from "./components/ExplanationsView";
 import { HistoricalView } from "./components/HistoricalView";
+import { LoginView } from "./components/LoginView";
 import { ModelComparisonView } from "./components/ModelComparisonView";
+import { OperationsView } from "./components/OperationsView";
 import { OverviewView } from "./components/OverviewView";
 import { PredictView } from "./components/PredictView";
 import {
@@ -127,7 +130,8 @@ type ViewId =
   | "models"
   | "portfolios"
   | "experiment"
-  | "provenance";
+  | "provenance"
+  | "operations";
 
 const NAVIGATION: Array<{ id: ViewId; label: string; short: string }> = [
   { id: "overview", label: "Overview", short: "01" },
@@ -140,6 +144,7 @@ const NAVIGATION: Array<{ id: ViewId; label: string; short: string }> = [
   { id: "portfolios", label: "Portfolio comparison", short: "08" },
   { id: "experiment", label: "Experiment detail", short: "09" },
   { id: "provenance", label: "Data & limitations", short: "10" },
+  { id: "operations", label: "Operations", short: "11" },
 ];
 
 interface AppProps {
@@ -159,6 +164,9 @@ const initialAsyncState = <T,>(): AsyncState<T> => ({
 });
 
 export function App({ client = defaultApiClient }: AppProps) {
+  const hasAuthClient = typeof client.getAuthSession === "function";
+  const [authChecked, setAuthChecked] = useState(!hasAuthClient);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [activeView, setActiveView] = useState<ViewId>("overview");
   const [runs, setRuns] = useState<AsyncState<VerticalSliceListResponse>>(
     initialAsyncState,
@@ -213,7 +221,32 @@ export function App({ client = defaultApiClient }: AppProps) {
 
   const activeComparisonId = activeUnified?.detail.comparison_id ?? null;
 
+  const authBlocked =
+    !authChecked || Boolean(authSession?.auth_enabled && !authSession.authenticated);
+
   useEffect(() => {
+    if (!hasAuthClient) {
+      setAuthChecked(true);
+      return;
+    }
+    const controller = new AbortController();
+    client
+      .getAuthSession(controller.signal)
+      .then((session) => {
+        if (controller.signal.aborted) return;
+        setAuthSession(session);
+        setAuthChecked(true);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setAuthSession(null);
+        setAuthChecked(true);
+      });
+    return () => controller.abort();
+  }, [client, hasAuthClient]);
+
+  useEffect(() => {
+    if (authBlocked) return;
     const controller = new AbortController();
     setRuns({ data: null, loading: true, error: null });
     client
@@ -231,7 +264,7 @@ export function App({ client = defaultApiClient }: AppProps) {
         setRuns({ data: null, loading: false, error: apiErrorMessage(error) });
       });
     return () => controller.abort();
-  }, [client, reloadRuns]);
+  }, [client, reloadRuns, authBlocked]);
 
   useEffect(() => {
     if (!selectedRunId) {
@@ -419,6 +452,15 @@ export function App({ client = defaultApiClient }: AppProps) {
     if (activeView === "experiments") {
       return <ExperimentsExplorerView client={client} />;
     }
+    if (activeView === "operations") {
+      return (
+        <OperationsView
+          client={client}
+          authSession={authSession}
+          onSessionChange={setAuthSession}
+        />
+      );
+    }
     if (runs.loading) {
       return <LoadingPanel label="Loading completed PAISA runs…" />;
     }
@@ -565,6 +607,30 @@ export function App({ client = defaultApiClient }: AppProps) {
     }
   }
 
+  if (!authChecked) {
+    return <LoadingPanel label="Checking dashboard session…" />;
+  }
+
+  if (authSession?.auth_enabled && !authSession.authenticated) {
+    return (
+      <LoginView
+        client={client}
+        onAuthenticated={(loggedIn) => {
+          setAuthSession({
+            auth_enabled: true,
+            auth_configured: true,
+            authenticated: true,
+            username: loggedIn.username,
+            csrf_token: loggedIn.csrf_token,
+            expires_at_utc: loggedIn.expires_at_utc,
+            disclaimer: loggedIn.disclaimer,
+          });
+          setReloadRuns((v) => v + 1);
+        }}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -629,6 +695,7 @@ export function App({ client = defaultApiClient }: AppProps) {
                   item.id !== "predict" &&
                   item.id !== "explanations" &&
                   item.id !== "experiments" &&
+                  item.id !== "operations" &&
                   !visibleCore
                 }
               >

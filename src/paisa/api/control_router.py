@@ -32,6 +32,7 @@ from paisa.control.auth import (
     create_login_session,
     get_admin_username,
     get_client_ip,
+    get_cookie_path,
     is_auth_configured,
     is_whole_dashboard_auth_enabled,
     require_admin_session,
@@ -284,7 +285,7 @@ def logout(request: Request, response: Response) -> dict[str, Any]:
             outcome="success",
             client_ip=get_client_ip(request),
         )
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path=get_cookie_path())
     return {"authenticated": False, "disclaimer": ACADEMIC_DISCLAIMER}
 
 

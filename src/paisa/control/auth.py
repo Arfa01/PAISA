@@ -25,6 +25,7 @@ from paisa.control import (
     ADMIN_PASSWORD_HASH_ENV,
     ADMIN_USERNAME_ENV,
     AUTH_ENABLED_ENV,
+    COOKIE_PATH_ENV,
     COOKIE_SECURE_ENV,
     CSRF_HEADER_NAME,
     SESSION_COOKIE_NAME,
@@ -161,6 +162,13 @@ def _cookie_secure() -> bool:
     return True
 
 
+def get_cookie_path() -> str:
+    raw = os.getenv(COOKIE_PATH_ENV, "/").strip()
+    if not raw or not raw.startswith("/"):
+        return "/"
+    return raw
+
+
 def create_login_session(
     *,
     store: ControlStore,
@@ -184,7 +192,7 @@ def create_login_session(
         secure=_cookie_secure(),
         samesite="lax",
         max_age=SESSION_TTL_HOURS * 3600,
-        path="/",
+        path=get_cookie_path(),
     )
     return {
         "authenticated": True,

@@ -19,14 +19,18 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
+import subprocess
+import sys
 import time
 from typing import Any, Callable
 
@@ -335,14 +339,246 @@ def _default_rebuild_forecast_handler(ctx: JobContext) -> dict[str, Any]:
     }
 
 
-def _default_unimplemented_handler(job_type: JobType) -> JobHandler:
-    def _handler(ctx: JobContext) -> dict[str, Any]:
+def _run_fixed_script(
+    ctx: JobContext,
+    argv: list[str],
+    *,
+    extra_env: dict[str, str] | None = None,
+) -> None:
+    """Execute a fixed Python module/script via ``sys.executable`` (zero shell)."""
+    env = dict(os.environ)
+    if extra_env:
+        env.update(extra_env)
+    proc = subprocess.run(
+        [sys.executable, *argv],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    for line in (proc.stdout or "").splitlines():
+        if line.strip():
+            ctx.log(line.strip())
+    if proc.returncode != 0:
+        stderr_tail = (proc.stderr or "").strip()[-1200:]
         raise RuntimeError(
-            f"Job handler '{job_type.value}' is not wired for this worker image. "
-            "Configure the appropriate container or handler."
+            f"Subprocess exited with code {proc.returncode}: {stderr_tail or 'no stderr'}"
         )
 
-    return _handler
+
+def _fetch_pypsx_csv_bytes(ctx: JobContext, ticker: str) -> bytes:
+    """Fetch full daily OHLCV history for ``ticker`` via ``PyPsxApiProvider``."""
+    from paisa.providers.pypsx_api_provider import PyPsxApiProvider
+
+    key_id = ctx.secrets.get_secret_for_worker("pypsx_api_key_id") or os.getenv(
+        "PYPSX_API_KEY_ID", ""
+    )
+    secret_key = (
+        ctx.secrets.get_secret_for_worker("pypsx_api_secret_key")
+        or ctx.secrets.get_secret_for_worker("pypsx_api_key")
+        or os.getenv("PYPSX_API_SECRET_KEY", "")
+    )
+    provider = PyPsxApiProvider(key_id=key_id, secret_key=secret_key)
+    df = provider.fetch_daily_history(
+        ticker=ticker,
+        start_date=date(2020, 1, 1),
+        end_date=date.today(),
+    )
+    if df is None or df.empty:
+        raise RuntimeError(f"pypsx returned zero rows for {ticker}.")
+    buf = io.StringIO()
+    df.to_csv(buf, index=False)
+    return buf.getvalue().encode("utf-8")
+
+
+def _default_refresh_prices_and_forecast_handler(
+    ctx: JobContext,
+    *,
+    price_fetcher: Callable[[JobContext, str], bytes] | None = None,
+    forecast_builder: Callable[[JobContext], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Fetch fresh PSX prices to immutable dated snapshots, then rebuild forecast pack."""
+    settings = ctx.store.get_settings()
+    explicit_ticker = ctx.job["params"].get("ticker")
+    tickers = (
+        [str(explicit_ticker).strip().upper()]
+        if explicit_ticker
+        else list(settings.get("stocks") or ["OGDC"])
+    )
+    fetcher = price_fetcher or _fetch_pypsx_csv_bytes
+    snapshots: list[dict[str, Any]] = []
+    for sym in tickers:
+        if ctx.is_cancel_requested():
+            raise JobCancelledError(f"Job cancelled before fetching prices for {sym}.")
+        ctx.log(f"Fetching latest daily prices for {sym}...")
+        raw_csv = fetcher(ctx, sym)
+        snap = write_dated_price_snapshot(
+            runs_root=ctx.runs_root,
+            job_id=ctx.job["job_id"],
+            ticker=sym,
+            raw_csv=raw_csv,
+        )
+        ctx.log(
+            f"Verified and promoted dated price snapshot for {sym} "
+            f"(latest_data_date={snap['latest_data_date']}, rows={snap['row_count']})."
+        )
+        snapshots.append(
+            {
+                "ticker": snap["ticker"],
+                "snapshot_date": snap["snapshot_date"],
+                "latest_data_date": snap["latest_data_date"],
+                "row_count": snap["row_count"],
+                "sha256": snap["sha256"],
+            }
+        )
+
+    builder = forecast_builder or _default_rebuild_forecast_handler
+    forecast_summary = builder(ctx)
+    return {"snapshots": snapshots, "forecast": forecast_summary}
+
+
+def _default_refresh_news_handler(
+    ctx: JobContext,
+    *,
+    runner: Callable[[JobContext, Path, dict[str, bool]], None] | None = None,
+) -> dict[str, Any]:
+    """Refresh allowed news sources into a staged SQLite DB, verify integrity, atomic swap."""
+    news_db_raw = os.getenv("PAISA_NEWS_DB")
+    if not news_db_raw:
+        news_db_path = ctx.runs_root / "news" / "paisa_news_scored.sqlite3"
+    else:
+        news_db_path = Path(news_db_raw)
+    news_db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    settings = ctx.store.get_settings()
+    news_sources = dict(settings.get("news_sources") or {"gdelt": True, "dawn_rss": False})
+    staged_db = ctx.staging_dir / "paisa_news_staged.sqlite3"
+    if news_db_path.is_file():
+        shutil.copy2(news_db_path, staged_db)
+
+    ctx.log(f"Refreshing news database (sources={sorted(k for k, v in news_sources.items() if v)})...")
+    if runner is not None:
+        runner(ctx, staged_db, news_sources)
+    else:
+        repo_root = Path(__file__).resolve().parents[3]
+        script = repo_root / "scripts" / "run_news_pipeline.py"
+        if not script.is_file():
+            raise RuntimeError("scripts/run_news_pipeline.py not found.")
+        argv = [str(script), "--db-path", str(staged_db)]
+        if not news_sources.get("dawn_rss", False):
+            argv.append("--skip-dawn")
+        _run_fixed_script(ctx, argv)
+
+    if ctx.is_cancel_requested():
+        raise JobCancelledError("Job cancelled before promoting staged news database.")
+    if not staged_db.is_file():
+        raise PackPromotionError("News refresh did not produce a staged SQLite database.")
+
+    # Verify SQLite integrity before atomic swap
+    conn = sqlite3.connect(str(staged_db))
+    try:
+        check = conn.execute("PRAGMA integrity_check;").fetchone()
+    finally:
+        conn.close()
+    if check is None or str(check[0]).lower() != "ok":
+        raise PackPromotionError(f"Staged news database failed SQLite integrity_check: {check}")
+
+    os.replace(staged_db, news_db_path)
+    ctx.log("Verified and promoted updated news database.")
+    return {"news_db": news_db_path.name, "sources": news_sources}
+
+
+def _verify_staged_comparison_dir(run_dir: Path) -> None:
+    from paisa.api.control_router import _verify_comparison_manifest
+
+    _verify_comparison_manifest(run_dir)
+
+
+def _default_run_comparison_and_shap_handler(
+    ctx: JobContext,
+    *,
+    runner: Callable[[JobContext, Path], Path] | None = None,
+) -> dict[str, Any]:
+    """Run candidate comparison + SHAP into staging, verify SHA-256, promote as UNPROMOTED candidate."""
+    staged_cmp_root = ctx.staging_dir / "model_comparisons"
+    staged_cmp_root.mkdir(parents=True, exist_ok=True)
+    ctx.log("Running candidate model comparison & SHAP pipeline in staging...")
+
+    if runner is not None:
+        staged_cmp_dir = runner(ctx, staged_cmp_root)
+    else:
+        repo_root = Path(__file__).resolve().parents[3]
+        script = repo_root / "scripts" / "build_unified_price_model_comparison.py"
+        if not script.is_file():
+            raise RuntimeError("scripts/build_unified_price_model_comparison.py not found.")
+        _run_fixed_script(
+            ctx,
+            [
+                str(script),
+                "--output-root",
+                str(staged_cmp_root),
+            ],
+        )
+        candidates = sorted(
+            p for p in staged_cmp_root.iterdir() if p.is_dir() and p.name.startswith("CMP-")
+        )
+        if not candidates:
+            raise PackPromotionError("Comparison pipeline did not produce a CMP-* directory.")
+        staged_cmp_dir = candidates[-1]
+
+    promoted = promote_verified_pack(
+        staged_pack_dir=staged_cmp_dir,
+        target_root=ctx.runs_root / "model_comparisons",
+        verifier=_verify_staged_comparison_dir,
+        cancel_check=ctx.is_cancel_requested,
+    )
+    ctx.log(
+        f"Verified and promoted candidate comparison {promoted.name} "
+        "(manual admin promotion required to make active)."
+    )
+    return {
+        "candidate_comparison_run_id": promoted.name,
+        "promoted_to_active": False,
+    }
+
+
+def _default_rebuild_experiment_pack_handler(
+    ctx: JobContext,
+    *,
+    builder: Callable[[JobContext, Path], Path] | None = None,
+) -> dict[str, Any]:
+    """Rebuild offline experiment comparison pack (EXP-*) in staging, verify SHA-256, promote."""
+    from paisa.experiments.results_pack import (
+        build_experiment_comparison_pack,
+        verify_experiment_comparison_pack,
+    )
+
+    staged_exp_root = ctx.staging_dir / "experiment_comparisons"
+    staged_exp_root.mkdir(parents=True, exist_ok=True)
+    ctx.log("Rebuilding offline experiment comparison pack in staging...")
+
+    if builder is not None:
+        staged_pack = builder(ctx, staged_exp_root)
+    else:
+        exp_dir_raw = os.getenv("PAISA_EXPERIMENT_SOURCE_DIR")
+        if not exp_dir_raw or not Path(exp_dir_raw).is_dir():
+            raise RuntimeError(
+                "PAISA_EXPERIMENT_SOURCE_DIR is not configured for offline experiment pack rebuild."
+            )
+        manifest = build_experiment_comparison_pack(
+            experiment_dir=Path(exp_dir_raw),
+            output_root=staged_exp_root,
+        )
+        staged_pack = staged_exp_root / manifest["run_id"]
+
+    promoted = promote_verified_pack(
+        staged_pack_dir=staged_pack,
+        target_root=ctx.runs_root / "experiment_comparisons",
+        verifier=verify_experiment_comparison_pack,
+        cancel_check=ctx.is_cancel_requested,
+    )
+    ctx.log(f"Verified and promoted experiment pack {promoted.name}.")
+    return {"experiment_pack_id": promoted.name}
 
 
 class JobWorker:
@@ -361,16 +597,10 @@ class JobWorker:
         self.runs_root = Path(runs_root)
         self.handlers: dict[JobType, JobHandler] = {
             JobType.REBUILD_FORECAST_ONLY: _default_rebuild_forecast_handler,
-            JobType.REFRESH_PRICES_AND_FORECAST: _default_unimplemented_handler(
-                JobType.REFRESH_PRICES_AND_FORECAST
-            ),
-            JobType.REFRESH_NEWS: _default_unimplemented_handler(JobType.REFRESH_NEWS),
-            JobType.RUN_COMPARISON_AND_SHAP: _default_unimplemented_handler(
-                JobType.RUN_COMPARISON_AND_SHAP
-            ),
-            JobType.REBUILD_EXPERIMENT_PACK: _default_unimplemented_handler(
-                JobType.REBUILD_EXPERIMENT_PACK
-            ),
+            JobType.REFRESH_PRICES_AND_FORECAST: _default_refresh_prices_and_forecast_handler,
+            JobType.REFRESH_NEWS: _default_refresh_news_handler,
+            JobType.RUN_COMPARISON_AND_SHAP: _default_run_comparison_and_shap_handler,
+            JobType.REBUILD_EXPERIMENT_PACK: _default_rebuild_experiment_pack_handler,
         }
         if handlers:
             self.handlers.update(handlers)
@@ -417,8 +647,12 @@ class JobWorker:
             shutil.rmtree(staging_dir, ignore_errors=True)
 
     def run_forever(self, *, poll_interval_seconds: float = 2.0) -> None:
+        from paisa.control.scheduler import PktScheduler
+
         self.recover_stale_jobs()
+        scheduler = PktScheduler(self.store)
         while True:
+            scheduler.tick()
             ran = self.run_once()
             if ran is None:
                 time.sleep(poll_interval_seconds)

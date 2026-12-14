@@ -27,6 +27,8 @@ from paisa.control import SECRETS_KEY_ENV
 from paisa.control.store import utc_now_iso
 
 ALLOWED_SECRET_KEYS: tuple[str, ...] = (
+    "pypsx_api_key_id",
+    "pypsx_api_secret_key",
     "pypsx_api_key",
     "currencyfreaks_api_key",
 )

@@ -968,6 +968,7 @@ export interface NewsArticle {
   source_name: string;
   url: string | null;
   published_at: string | null;
+  available_at?: string | null;
   linked_to_ticker: boolean;
   sentiment: {
     label: SentimentLabel;

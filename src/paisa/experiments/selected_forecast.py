@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import shutil
@@ -688,8 +689,85 @@ def build_selected_model_forecast_pack(
         expected_comparison_id=cmp_id,
         expected_comparison_manifest_sha256=cmp_manifest_sha,
         expected_variant_id=variant_id,
+        expected_registered_model_id=registered_model_id,
+        expected_training_run_id=training_run_id,
+        expected_algorithm=algorithm,
     )
     return verified
+
+
+def _finite_number(value: Any) -> bool:
+    # JSON booleans must not pass as 0 or 1. Bound integers before float conversion.
+    return (type(value) is float and math.isfinite(value)) or (
+        type(value) is int and abs(value) <= 2**53
+    )
+
+
+def _validate_forecast_prediction(prediction: Any) -> None:
+    if not isinstance(prediction, dict) or prediction.get("target") != "next_trading_day_direction":
+        raise ValueError("Invalid forecast target")
+    probabilities = prediction.get("class_probabilities")
+    if not isinstance(probabilities, dict):
+        raise ValueError("Missing forecast probabilities")
+    up, down = probabilities.get("up"), probabilities.get("down")
+    confidence = prediction.get("confidence")
+    if not all(_finite_number(v) and 0 <= v <= 1 for v in (up, down, confidence)):
+        raise ValueError("Invalid forecast probability or confidence")
+    # The forecast builder uses >= 0.5, unlike historical class-zero ties.
+    # The class scores and confidence are persisted to six decimal places.
+    higher = up >= 0.5
+    if (
+        abs(up + down - 1) > 1.000001e-6
+        or type(prediction.get("predicted_class")) is not int
+        or prediction["predicted_class"] != int(higher)
+        or prediction.get("predicted_direction") != ("up" if higher else "down")
+        or abs(confidence - (up if higher else down)) > 5.01e-7
+    ):
+        raise ValueError("Inconsistent forecast classification")
+
+
+def _valid_forecast_explanation(local: Any, algorithm: str, up: float) -> bool:
+    """Reconcile probability-space attributions independently of model parity."""
+    if not isinstance(local, dict):
+        return False
+    method = local.get("explainer_method")
+    if algorithm == "lstm":
+        if method != "Expected Gradients (LSTM)":
+            return False
+        tolerance = DEFAULT_ADDITIVITY_TOLERANCE
+    elif algorithm in ("random_forest", "xgboost"):
+        if method not in ("Tree SHAP", "Tree Interventional Attribution"):
+            return False
+        tolerance = 5e-5 if algorithm == "random_forest" else 1e-6
+    else:
+        return False
+
+    base, output, error = (local.get(k) for k in ("expected_value", "probability_up", "additivity_error"))
+    if not all(_finite_number(v) for v in (base, output, error)):
+        return False
+    if not (0 <= base <= 1 and 0 <= output <= 1 and 0 <= error <= tolerance):
+        return False
+    if abs(output - up) > 5.01e-7:
+        return False
+
+    rows, top = local.get("contributions"), local.get("top_contributions")
+    if not isinstance(rows, list) or len(rows) != len(TECHNICAL_FEATURE_COLUMNS):
+        return False
+    if not isinstance(top, list) or len(top) != 8:
+        return False
+    for row in rows + top:
+        if (not isinstance(row, dict) or row.get("feature_name") not in TECHNICAL_FEATURE_COLUMNS
+                or type(row.get("rank")) is not int
+                or not _finite_number(row.get("feature_value"))
+                or not _finite_number(row.get("shap_value"))):
+            return False
+    if len({row["feature_name"] for row in rows}) != len(rows):
+        return False
+    ranked = sorted(rows, key=lambda row: (-abs(row["shap_value"]), row["feature_name"]))
+    if top != ranked[:8] or any(row["rank"] != i for i, row in enumerate(ranked, 1)):
+        return False
+    residual = abs(base + sum(row["shap_value"] for row in ranked) - output)
+    return residual <= tolerance + 1e-12 and abs(residual - error) <= 1e-9
 
 
 def verify_forecast_pack(
@@ -698,6 +776,10 @@ def verify_forecast_pack(
     expected_comparison_id: str | None = None,
     expected_comparison_manifest_sha256: str | None = None,
     expected_variant_id: str | None = None,
+    expected_registered_model_id: str | None = None,
+    expected_training_run_id: str | None = None,
+    expected_algorithm: str | None = None,
+    expected_provider: str | None = None,
 ) -> dict[str, Any]:
     """Pure-Python SHA-256 verification of a forecast pack (zero TensorFlow)."""
 
@@ -716,8 +798,9 @@ def verify_forecast_pack(
         raise ValueError("Forecast pack directory name disagrees with forecast_id")
 
     files = manifest.get("inventory", {}).get("files", [])
-    if not isinstance(files, list) or not files:
-        raise ValueError("Forecast pack inventory is empty")
+    if (not isinstance(files, list) or len(files) != 1
+            or not isinstance(files[0], dict) or files[0].get("path") != "forecast.json"):
+        raise ValueError("Expected exactly one inventoried forecast.json")
     for entry in files:
         rel = str(entry.get("path", ""))
         target = pack_dir / rel
@@ -742,8 +825,21 @@ def verify_forecast_pack(
         )
 
     parity = forecast.get("parity_check") or {}
-    if parity.get("passed") is not True:
+    if not isinstance(parity, dict) or parity.get("passed") is not True:
         raise ValueError("Forecast pack parity_check did not pass")
+
+    diff = parity.get("max_abs_diff")
+    tolerance = parity.get("tolerance")
+    reproduced = parity.get("reproduced_probability_up")
+    stored = parity.get("stored_probability_up")
+    if (
+        any(not _finite_number(v) for v in (diff, tolerance, reproduced, stored))
+        or not 0 <= diff <= tolerance <= PARITY_TOLERANCE or tolerance <= 0
+        or not 0 <= reproduced <= 1 or not 0 <= stored <= 1
+        # The two probabilities are independently rounded to eight decimals.
+        or abs(abs(reproduced - stored) - diff) > 1.0001e-8
+    ):
+        raise ValueError("Forecast parity evidence is inconsistent")
 
     if expected_comparison_id and forecast.get("comparison_id") != expected_comparison_id:
         raise ValueError("Forecast pack is bound to a different unified comparison pack")
@@ -752,10 +848,31 @@ def verify_forecast_pack(
         and forecast.get("comparison_manifest_sha256") != expected_comparison_manifest_sha256
     ):
         raise ValueError("Forecast pack comparison manifest SHA-256 does not match")
-    selected_variant = (forecast.get("selected_model") or {}).get("variant_id")
+    model = forecast.get("selected_model")
+    if not isinstance(model, dict) or forecast.get("ticker") != manifest.get("ticker"):
+        raise ValueError("Forecast model or ticker is inconsistent")
+    selected_variant = model.get("variant_id")
+    if selected_variant != manifest.get("selected_variant_id"):
+        raise ValueError("Forecast selected variant disagrees with manifest")
+    for key, expected in (
+        ("registered_model_id", expected_registered_model_id),
+        ("training_run_id", expected_training_run_id),
+        ("algorithm", expected_algorithm),
+    ):
+        if not model.get(key) or (expected is not None and model[key] != expected):
+            raise ValueError(f"Forecast model {key} is missing or inconsistent")
+    if expected_provider is not None and forecast.get("data_provider") != expected_provider:
+        raise ValueError("Forecast and comparison providers disagree")
     if expected_variant_id and selected_variant != expected_variant_id:
         raise ValueError(
             f"Forecast pack variant '{selected_variant}' disagrees with selected model '{expected_variant_id}'"
         )
 
+    _validate_forecast_prediction(forecast.get("prediction"))
+    if not _valid_forecast_explanation(
+        forecast.get("local_explanation"), model["algorithm"],
+        forecast["prediction"]["class_probabilities"]["up"],
+    ):
+        # Only change the in-memory response. The verified file stays immutable.
+        forecast["local_explanation"] = None
     return forecast

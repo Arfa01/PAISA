@@ -87,8 +87,10 @@ function NewsList({ data }: { data: NewsResponse }) {
               ) : null}
               <span>{article.source_name}</span>
               {article.published_at ? (
-                <time dateTime={article.published_at}>{formatDate(article.published_at)}</time>
-              ) : null}
+                <time dateTime={article.published_at}>Published {formatDate(article.published_at)}</time>
+              ) : (
+                <span>Publication date unavailable{article.available_at && " · Available " + formatDate(article.available_at)}</span>
+              )}
             </div>
             {article.url ? (
               <a href={article.url} target="_blank" rel="noopener noreferrer">

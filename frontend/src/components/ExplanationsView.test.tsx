@@ -149,6 +149,8 @@ describe("ExplanationsView", () => {
     await user.selectOptions(selector, "M-005");
     expect(await screen.findByText("What M-005 relies on most")).toBeInTheDocument();
     expect(screen.getByText("Expected Gradients (LSTM)")).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: /Expected Gradients \(LSTM\) waterfall/ })).toBeVisible();
+    expect(screen.getByText(/within numerical tolerance/)).toBeVisible();
     expect(client.getLocalExplanation).toHaveBeenLastCalledWith(
       TREE_RUN_ID,
       "M-005",

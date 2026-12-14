@@ -60,10 +60,14 @@ def _load_verified_forecast(
     ticker: str,
     comparison_id: str,
     comparison_manifest_sha256: str,
-    variant_id: str,
+    selected_model: dict[str, Any],
+    provider: str,
 ) -> dict[str, Any]:
     """Find and SHA-256-verify the latest forecast pack for this comparison & winner."""
 
+    variant_id = selected_model["variant_id"]
+    if not comparison_manifest_sha256 or not selected_model.get("training_run_id"):
+        raise HTTPException(status_code=409, detail="Missing verified comparison lineage.")
     root = _forecast_root()
     if not root.is_dir():
         raise HTTPException(
@@ -106,8 +110,12 @@ def _load_verified_forecast(
             return verify_forecast_pack(
                 pack_dir,
                 expected_comparison_id=comparison_id,
-                expected_comparison_manifest_sha256=comparison_manifest_sha256 or None,
+                expected_comparison_manifest_sha256=comparison_manifest_sha256,
                 expected_variant_id=variant_id,
+                expected_registered_model_id=selected_model["registered_model_id"],
+                expected_training_run_id=selected_model["training_run_id"],
+                expected_algorithm=selected_model["algorithm"],
+                expected_provider=provider,
             )
         except ValueError as exc:
             raise HTTPException(
@@ -222,20 +230,29 @@ def get_selected_model_prediction(
             ticker=payload["ticker"],
             comparison_id=payload["comparison_id"],
             comparison_manifest_sha256=comparison_manifest_sha,
-            variant_id=variant_id,
+            selected_model=payload["selected_model"],
+            provider=payload["data_provider"],
         )
         latest_data_date = str(forecast["latest_data_date"])
         est_next = str(forecast["estimated_next_session_date"])
-        local_expl = dict(forecast["local_explanation"])
-        local_expl["explanation_run_id"] = forecast["forecast_id"]
-        local_expl["source_pack_run_id"] = forecast["forecast_id"]
+        local_expl = forecast.get("local_explanation")
+        if isinstance(local_expl, dict):
+            try:
+                json.dumps(local_expl, allow_nan=False)
+            except ValueError:
+                local_expl = None
+        else:
+            local_expl = None
+        if local_expl is not None:
+            local_expl["explanation_run_id"] = forecast["forecast_id"]
+            local_expl["source_pack_run_id"] = forecast["forecast_id"]
 
         payload.update(
             {
                 "mode": "forecast",
                 "forecast_id": forecast["forecast_id"],
                 "generated_at": forecast.get("generated_at"),
-                "data_provider": forecast.get("data_provider") or payload.get("data_provider"),
+                "data_provider": forecast["data_provider"],
                 "latest_data_date": latest_data_date,
                 "feature_date": latest_data_date,
                 "target_date": est_next,
@@ -247,7 +264,10 @@ def get_selected_model_prediction(
                 "actual_outcome": None,
                 "parity_check": forecast.get("parity_check"),
                 "local_explanation": local_expl,
-                "explanation_unavailable_reason": None,
+                "explanation_unavailable_reason": (
+                    None if local_expl is not None
+                    else "A verified local explanation is unavailable for this forecast."
+                ),
             }
         )
         return payload

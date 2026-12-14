@@ -23,7 +23,8 @@ import {
   newsSchema,
   portfoliosSchema,
   predictionSchema,
-  selectedPredictionSchema,
+  forecastResponseSchema,
+  evaluatedPredictionSchema,
   snapshotsSchema,
   sourceSchema,
   tradesSchema,
@@ -966,8 +967,8 @@ export class PaisaApiClient {
   async getHistoricalPrices(
     runId: string,
     signal?: AbortSignal,
+    ticker = "OGDC",
   ): Promise<HistoricalPricesResponse> {
-    const ticker = "OGDC";
     let firstPage: HistoricalPricesPageResponse | undefined;
     let contextFingerprint: string | undefined;
     const { rows, total } = await this.collectPages(
@@ -1133,11 +1134,14 @@ export class PaisaApiClient {
     signal?: AbortSignal,
   ): Promise<SelectedPredictionResponse> {
     const query = targetDate ? `?target_date=${encodeURIComponent(targetDate)}` : "";
-    const response = await this.request(
+    const response = await this.request<SelectedPredictionResponse>(
       `/api/v1/predictions/selected/${encodeURIComponent(ticker)}${query}`,
-      selectedPredictionSchema,
+      targetDate ? evaluatedPredictionSchema : forecastResponseSchema,
       signal,
     );
+    if (targetDate && response.target_date !== targetDate) {
+      throw new ApiError("The PAISA API returned a different evaluated session.", "malformed");
+    }
     if (response.ticker !== ticker.toUpperCase()) {
       throw new ApiError(
         "The PAISA API returned a prediction for a different ticker.",

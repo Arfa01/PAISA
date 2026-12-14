@@ -32,7 +32,7 @@ def _make_db(path):
                 ("A1", "Dawn", None, "https://example.com/a1", "OGDC finds gas",
                  "2026-12-01T05:00:00Z", "2026-12-01T05:00:00Z", None),
                 ("A2", "Dawn", "https://example.com/a2", None, "Rupee steady",
-                 "2026-12-03T05:00:00Z", "2026-12-03T05:00:00Z", None),
+                 None, "2026-12-03T05:00:00Z", None),
                 ("A3", "Dawn", None, "file:///etc/passwd", "Duplicate",
                  "2026-12-04T05:00:00Z", "2026-12-04T05:00:00Z", "A2"),
             ],
@@ -64,6 +64,9 @@ def test_news_lists_linked_first_with_latest_sentiment(tmp_path, monkeypatch):
     assert body["ticker"] == "OGDC"
     assert [a["article_id"] for a in body["articles"]] == ["A1", "A2"]
     first, second = body["articles"]
+    assert first["published_at"] == "2026-12-01T05:00:00Z"
+    assert second["published_at"] is None
+    assert second["available_at"] == "2026-12-03T05:00:00Z"
     assert first["linked_to_ticker"] is True
     assert first["sentiment"]["label"] == "positive"
     assert first["url"] == "https://example.com/a1"

@@ -7,6 +7,7 @@ import type {
   SelectedPredictionResponse,
 } from "../api/types";
 import { formatDate, formatNumber, formatPercent, humanize } from "../utils/format";
+import { useForecastStatus } from "../utils/forecastTime";
 import { NewsPanel } from "./NewsPanel";
 
 const DEFAULT_TICKER = "OGDC";
@@ -150,6 +151,7 @@ function SelectedPredictionResult({
 }) {
   const { prediction, selected_model: model, evaluation } = data;
   const isUp = prediction.predicted_direction === "up";
+  const timing = useForecastStatus(data);
   const isForecast = data.mode === "forecast";
   const provider = data.data_provider ?? null;
   const synthetic = provider !== null && SYNTHETIC_PROVIDERS.has(provider);
@@ -175,10 +177,11 @@ function SelectedPredictionResult({
       <p className="criteria-note" data-testid="forecast-horizon-banner">
         {isForecast ? (
           <>
+            <strong>{timing}</strong> · Generated {formatTrainedAt(data.generated_at)}.{" "}
             Data up to <strong>{formatDate(data.latest_data_date)}</strong>, forecast
             for next session after it (est.{" "}
             <strong>{formatDate(data.estimated_next_session_date ?? data.target_date)}</strong>
-            ).
+            ). Weekday estimate only. Exchange holidays and hours are unconfirmed.
           </>
         ) : (
           <>
@@ -197,7 +200,7 @@ function SelectedPredictionResult({
               : `Past prediction (${data.ticker} · ${formatDate(data.target_date)})`}
           </p>
           <strong data-testid="predicted-direction">
-            {isUp ? "▲ Up" : "▼ Down"}
+            {isUp ? "▲ Up" : "Flat or lower"}
           </strong>
         </article>
         <article className="metric-card blue">
@@ -205,7 +208,7 @@ function SelectedPredictionResult({
           <strong>{formatPercent(prediction.confidence)}</strong>
         </article>
         <article className="metric-card teal">
-          <p>Probability up / down</p>
+          <p>Probability up / flat or lower</p>
           <strong>
             {formatPercent(prediction.class_probabilities.up)} /{" "}
             {formatPercent(prediction.class_probabilities.down)}
@@ -218,7 +221,7 @@ function SelectedPredictionResult({
           >
             <p>Actual outcome ({formatDate(data.target_date)})</p>
             <strong>
-              {data.actual_outcome.actual_direction === "up" ? "▲ Up" : "▼ Down"} ·{" "}
+              {data.actual_outcome.actual_direction === "up" ? "▲ Up" : "Flat or lower"} ·{" "}
               {data.actual_outcome.prediction_correct ? "Correct" : "Incorrect"}
             </strong>
           </article>
@@ -242,7 +245,7 @@ function SelectedPredictionResult({
                 onChange={(event) => onSelectPastDate(event.target.value)}
               >
                 <option value="">
-                  Next-session forecast (after {data.latest_data_date})
+                  Verified forecast
                 </option>
                 {[...data.available_target_dates].reverse().map((date) => (
                   <option key={date} value={date}>
@@ -333,7 +336,7 @@ function SelectedPredictionResult({
                 : ""}
             </p>
             <h2 id="predict-local-explanation-title">
-              Why {model.variant_id} predicted {isUp ? "Up" : "Down"}{" "}
+              Why {model.variant_id} predicted {isUp ? "Up" : "Flat or lower"}{" "}
               {isForecast
                 ? `for the next session after ${formatDate(data.latest_data_date)}`
                 : `for ${formatDate(data.target_date)}`}
@@ -488,8 +491,8 @@ function SelectedLocalExplanationPanel({
           ? `Using data up to ${formatDate(featureDate)} for the next session after it:`
           : `Using data up to ${formatDate(featureDate)} for ${formatDate(targetDate)}:`}{" "}
         starts from model average{" "}
-        <strong>{formatPercent(explanation.expected_value)}</strong> and adds up to{" "}
-        <strong>{formatPercent(explanation.probability_up)}</strong> chance of an up
+        <strong>{formatPercent(explanation.expected_value)}</strong> and reconstructs within numerical tolerance the{" "}
+        <strong>{formatPercent(explanation.probability_up)}</strong> model probability of an up
         day (additivity error {explanation.additivity_error.toExponential(1)}).
       </p>
       <figure className="shap-chart">

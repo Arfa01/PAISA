@@ -159,7 +159,15 @@ const initialAsyncState = <T,>(): AsyncState<T> => ({
 });
 
 export function App({ client = defaultApiClient }: AppProps) {
-  const [activeView, setActiveView] = useState<ViewId>("overview");
+  const [activeView, setActiveView] = useState<ViewId>(
+    window.location.hash === "#explanations" ? "explanations" : "overview",
+  );
+  function navigate(view: ViewId) {
+    setActiveView(view);
+    if (view !== "explanations" && window.location.hash === "#explanations") {
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+    }
+  }
   const [runs, setRuns] = useState<AsyncState<VerticalSliceListResponse>>(
     initialAsyncState,
   );
@@ -576,7 +584,7 @@ export function App({ client = defaultApiClient }: AppProps) {
           </div>
           <div>
             <p className="brand-name">PAISA</p>
-            <p className="brand-subtitle">Predictive AI Stock Assessment</p>
+            <a className="brand-subtitle" href="/" style={{ color: "inherit" }}>← Investor platform</a>
           </div>
         </div>
         <div className="run-control">
@@ -596,7 +604,7 @@ export function App({ client = defaultApiClient }: AppProps) {
                 loading: false,
                 error: null,
               });
-              setActiveView("overview");
+              navigate("overview");
             }}
           >
             {runs.data?.rows.map((run) => (
@@ -623,7 +631,7 @@ export function App({ client = defaultApiClient }: AppProps) {
                 type="button"
                 className={`nav-item${activeView === item.id ? " active" : ""}`}
                 aria-current={activeView === item.id ? "page" : undefined}
-                onClick={() => setActiveView(item.id)}
+                onClick={() => navigate(item.id)}
                 disabled={
                   item.id !== "unified" &&
                   item.id !== "predict" &&

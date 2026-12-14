@@ -1519,3 +1519,83 @@ export const unifiedBenchmarksSchema = z.object({
       }
     }),
 });
+
+const selectedBaselineMetricsSchema = z.object({
+  label: text.optional(),
+  accuracy: nullableProbability,
+  balanced_accuracy: nullableProbability,
+  f1: nullableProbability,
+  matthews_corrcoef: nullableSignedUnit.optional(),
+  row_count: nonNegativeInteger.nullable().optional(),
+});
+
+const selectedEvalSplitSchema = z.object({
+  term: text.optional(),
+  target_start: text.optional(),
+  target_end: text.optional(),
+  row_count: nonNegativeInteger.nullable(),
+  balanced_accuracy: nullableProbability,
+  accuracy: nullableProbability,
+  f1: nullableProbability,
+  matthews_corrcoef: nullableSignedUnit,
+  baselines: boundedRecord(selectedBaselineMetricsSchema),
+});
+
+const selectedLocalContributionSchema = z.object({
+  feature_name: text,
+  feature_value: finite,
+  shap_value: finite,
+  rank: integer.positive(),
+});
+
+const selectedLocalExplanationSchema = z.object({
+  explanation_run_id: text,
+  source_pack_run_id: text,
+  explainer_method: text,
+  expected_value: probability,
+  probability_up: probability,
+  additivity_error: nonNegativeFinite,
+  top_contributions: z.array(selectedLocalContributionSchema).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  contributions: z.array(selectedLocalContributionSchema).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  interpretation_policy: text.nullable(),
+});
+
+export const selectedPredictionSchema = z.object({
+  schema_version: text,
+  ticker: text,
+  comparison_id: text,
+  verification_status: z.literal("PASS"),
+  selected_model: z.object({
+    variant_id: text,
+    registered_model_id: text,
+    algorithm: text,
+    label: text,
+    selection_scope: text,
+    selection_criterion: text,
+    training_run_id: text.nullable(),
+    trained_at: text.nullable(),
+  }),
+  data_provider: text.nullable(),
+  feature_date: isoDate,
+  target_date: isoDate,
+  latest_data_date: isoDate,
+  prediction: z.object({
+    target: text,
+    predicted_direction: z.enum(["up", "down"]),
+    predicted_class: z.union([z.literal(0), z.literal(1)]),
+    confidence: probability,
+    class_probabilities: z.object({
+      down: probability,
+      up: probability,
+    }),
+  }),
+  evaluation: z.object({
+    validation: selectedEvalSplitSchema,
+    shared_holdout: selectedEvalSplitSchema,
+  }),
+  local_explanation: selectedLocalExplanationSchema.nullable(),
+  explanation_unavailable_reason: text.nullable().optional(),
+  available_target_dates: z.array(isoDate).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  limitations: z.array(text).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  disclaimer: academicDisclaimer,
+});

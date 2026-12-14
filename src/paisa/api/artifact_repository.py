@@ -226,6 +226,8 @@ class ValidatedUnifiedComparison:
     artifact_paths: frozenset[str]
     signature: tuple[tuple[Any, ...], ...]
     portfolio_payloads: Mapping[str, bytes] = MappingProxyType({})
+    prediction_payloads: Mapping[str, bytes] = MappingProxyType({})
+    source_manifest_payloads: Mapping[str, bytes] = MappingProxyType({})
 
 
 @dataclass(slots=True)
@@ -5575,6 +5577,20 @@ class ArtifactRepository:
                         if relative.startswith("evidence/portfolios/")
                     }
                 )
+                prediction_payloads = MappingProxyType(
+                    {
+                        relative: payload
+                        for relative, payload in payloads.items()
+                        if relative.startswith("evidence/predictions/")
+                    }
+                )
+                source_manifest_payloads = MappingProxyType(
+                    {
+                        relative: payload
+                        for relative, payload in payloads.items()
+                        if relative.startswith("evidence/source_manifests/")
+                    }
+                )
                 validated = ValidatedUnifiedComparison(
                     comparison_id=safe_id,
                     manifest=manifest,
@@ -5587,6 +5603,8 @@ class ArtifactRepository:
                     artifact_paths=frozenset(inventory),
                     signature=signature_after,
                     portfolio_payloads=portfolio_payloads,
+                    prediction_payloads=prediction_payloads,
+                    source_manifest_payloads=source_manifest_payloads,
                 )
                 self._comparison_cache[safe_id] = validated
                 return validated
@@ -6643,6 +6661,275 @@ class ArtifactRepository:
                 "portfolio_id": buy_hold_portfolio_id,
                 **_paginate(buy_hold_trades, limit=limit, offset=offset),
             },
+        }
+
+    def _resolve_comparison_for_ticker(self, ticker: str) -> ValidatedUnifiedComparison:
+        """Resolve the newest verified unified comparison matching ``ticker``."""
+
+        safe_ticker = ticker.strip().upper()
+        if not safe_ticker or not re.fullmatch(r"[A-Za-z0-9._-]{1,16}", safe_ticker):
+            raise InvalidIdentifierError("Ticker identifier is invalid")
+
+        candidates: list[str] = []
+        default_id = self.settings.default_unified_comparison_run_id
+        if default_id:
+            candidates.append(default_id)
+
+        root = self.settings.unified_comparison_root
+        if root.exists() and root.is_dir() and not root.is_symlink():
+            discovered = sorted(
+                (
+                    child.name
+                    for child in root.iterdir()
+                    if child.is_dir() and not child.is_symlink() and child.name.startswith("CMP-")
+                ),
+                reverse=True,
+            )
+            for name in discovered:
+                if name not in candidates:
+                    candidates.append(name)
+
+        if not candidates:
+            raise RunNotFoundError(
+                f"No verified unified comparison run is available for {safe_ticker}."
+            )
+
+        integrity_errors: list[ArtifactIntegrityError] = []
+        for comp_id in candidates:
+            try:
+                comparison = self._validate_unified_comparison(comp_id)
+            except ArtifactIntegrityError as exc:
+                # Fail closed if the configured default or only candidate is tampered
+                if comp_id == default_id or len(candidates) == 1:
+                    raise
+                integrity_errors.append(exc)
+                continue
+            except (RunNotFoundError, RunNotCompletedError):
+                continue
+            symbol = str(comparison.summary.get("symbol") or "").strip().upper()
+            if symbol == safe_ticker:
+                return comparison
+
+        if integrity_errors:
+            raise integrity_errors[0]
+        raise StockNotFoundError(
+            f"No verified comparison pack covers ticker '{safe_ticker}'."
+        )
+
+    def load_selected_model_prediction(
+        self, ticker: str, *, target_date: str | None = None
+    ) -> dict[str, Any]:
+        """Serve the validation-selected model's verified prediction for ``ticker``.
+
+        Selection is driven strictly by ``validation_selected_model`` in the
+        verified unified comparison pack (never by holdout score, never
+        hard-coded to a model ID or run ID, and never falling back to v0).
+        """
+
+        comparison = self._resolve_comparison_for_ticker(ticker)
+        safe_ticker = str(comparison.summary.get("symbol") or ticker).strip().upper()
+
+        outcomes = _require_mapping(
+            comparison.summary.get("reported_outcomes"), field="reported_outcomes"
+        )
+        selected_outcome = _require_mapping(
+            outcomes.get("validation_selected_model"),
+            field="reported_outcomes.validation_selected_model",
+        )
+        variant_id = _require_string(
+            selected_outcome.get("variant_id"),
+            field="validation_selected_model.variant_id",
+        )
+        registered_model_id = _require_string(
+            selected_outcome.get("registered_model_id"),
+            field="validation_selected_model.registered_model_id",
+        )
+        selection_criterion = _require_string(
+            selected_outcome.get("criterion"),
+            field="validation_selected_model.criterion",
+        )
+
+        # Load verified predictions_all_splits.csv for the validation-selected model
+        pred_rel = f"evidence/predictions/{variant_id}/predictions_all_splits.csv"
+        raw_pred_bytes = comparison.prediction_payloads.get(pred_rel)
+        if raw_pred_bytes is None:
+            raise ArtifactIntegrityError(
+                f"Verified prediction artifact '{pred_rel}' is missing for selected model '{variant_id}'."
+            )
+
+        reader = csv.DictReader(io.StringIO(raw_pred_bytes.decode("utf-8")))
+        rows = [row for row in reader if str(row.get("ticker", "")).strip().upper() == safe_ticker]
+        if not rows:
+            raise ArtifactIntegrityError(
+                f"Verified prediction artifact '{pred_rel}' contains no rows for {safe_ticker}."
+            )
+        rows.sort(key=lambda r: str(r.get("target_date") or ""))
+
+        if target_date is not None:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", target_date):
+                raise InvalidDateRangeError("target_date must be YYYY-MM-DD")
+            matches = [r for r in rows if str(r.get("target_date")) == target_date]
+            if not matches:
+                raise RunNotFoundError(
+                    f"No verified prediction row for {safe_ticker} on target_date '{target_date}'."
+                )
+            chosen = matches[-1]
+        else:
+            chosen = rows[-1]
+
+        chosen_model_id = str(chosen.get("model_id") or "").strip()
+        if chosen_model_id != registered_model_id:
+            raise ArtifactIntegrityError(
+                f"Prediction row model_id '{chosen_model_id}' disagrees with selected '{registered_model_id}'."
+            )
+
+        prob_up = _finite_float(chosen.get("probability_up"), field="probability_up")
+        prob_down = _finite_float(chosen.get("probability_down"), field="probability_down")
+        pred_class = _integer(chosen.get("predicted_class"), field="predicted_class")
+        if pred_class not in (0, 1):
+            raise ArtifactIntegrityError(f"Invalid predicted_class: {pred_class}")
+        direction = "up" if pred_class == 1 else "down"
+        confidence = max(prob_up, prob_down)
+
+        # Resolve validation & holdout metrics + baselines from verified metrics.json
+        val_models = comparison.metrics.get("validation_model_metrics", [])
+        val_model_row = next(
+            (r for r in val_models if r.get("competitor_id") == variant_id),
+            None,
+        )
+        if val_model_row is None:
+            raise ArtifactIntegrityError(
+                f"Validation metrics missing for selected model '{variant_id}'."
+            )
+        algorithm = str(val_model_row.get("algorithm") or "unknown")
+        model_label = str(val_model_row.get("label") or f"{variant_id} ({algorithm})")
+
+        holdout_rows = comparison.metrics.get("shared_project_holdout_prediction_metrics", [])
+        holdout_model_row = next(
+            (
+                r
+                for r in holdout_rows
+                if r.get("competitor_type") == "model" and r.get("competitor_id") == variant_id
+            ),
+            None,
+        )
+
+        def _extract_baselines(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+            out: dict[str, dict[str, Any]] = {}
+            for item in items:
+                if item.get("competitor_type") != "reference_baseline":
+                    continue
+                cid = str(item.get("competitor_id") or "")
+                out[cid] = {
+                    "balanced_accuracy": item.get("balanced_accuracy"),
+                    "accuracy": item.get("accuracy"),
+                    "f1": item.get("f1"),
+                    "matthews_corrcoef": item.get("matthews_corrcoef"),
+                    "row_count": item.get("row_count"),
+                }
+            return out
+
+        val_baselines = _extract_baselines(
+            comparison.metrics.get("validation_reference_baseline_metrics", [])
+        )
+        holdout_baselines = _extract_baselines(holdout_rows)
+
+        # Resolve training run ID and training timestamp from verified source manifests
+        is_lstm = algorithm.lower() == "lstm"
+        src_manifest_rel = (
+            "evidence/source_manifests/lstm_run_manifest.json"
+            if is_lstm
+            else "evidence/source_manifests/baseline_training_run_manifest.json"
+        )
+        raw_src = comparison.source_manifest_payloads.get(src_manifest_rel)
+        if raw_src is None:
+            raise ArtifactIntegrityError(
+                f"Verified training manifest '{src_manifest_rel}' is missing."
+            )
+        src_manifest = json.loads(raw_src.decode("utf-8"))
+        trained_at = str(
+            src_manifest.get("created_at")
+            or src_manifest.get("created_at_utc")
+            or src_manifest.get("completed_at")
+            or ""
+        )
+        training_run_id = str(src_manifest.get("run_id") or "")
+
+        # Resolve price data provider from verified vertical-slice certificate or sources
+        price_provider = "verified_snapshot"
+        vsl_cert_bytes = comparison.source_manifest_payloads.get(
+            "evidence/source_manifests/baseline_vertical_manifest_certificate.json"
+        )
+        if vsl_cert_bytes:
+            vsl_cert = json.loads(vsl_cert_bytes.decode("utf-8"))
+            price_provider = str(
+                vsl_cert.get("source_mode")
+                or vsl_cert.get("provider")
+                or price_provider
+            )
+
+        holdout_ctx = comparison.summary.get("holdout_context", {})
+        holdout_start = str(holdout_ctx.get("target_start") or "")
+        holdout_end = str(holdout_ctx.get("target_end") or "")
+        holdout_dates = [
+            str(r["target_date"])
+            for r in rows
+            if holdout_start and holdout_end and holdout_start <= str(r["target_date"]) <= holdout_end
+        ]
+
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "ticker": safe_ticker,
+            "comparison_id": comparison.comparison_id,
+            "verification_status": "PASS",
+            "selected_model": {
+                "variant_id": variant_id,
+                "registered_model_id": registered_model_id,
+                "algorithm": algorithm,
+                "label": model_label,
+                "selection_scope": str(selected_outcome.get("scope") or "validation"),
+                "selection_criterion": selection_criterion,
+                "training_run_id": training_run_id,
+                "trained_at": trained_at,
+            },
+            "data_provider": price_provider,
+            "feature_date": str(chosen["feature_date"]),
+            "target_date": str(chosen["target_date"]),
+            "latest_data_date": str(chosen["feature_date"]),
+            "prediction": {
+                "target": "next_trading_day_direction",
+                "predicted_direction": direction,
+                "predicted_class": pred_class,
+                "confidence": round(confidence, 6),
+                "class_probabilities": {
+                    "down": round(prob_down, 6),
+                    "up": round(prob_up, 6),
+                },
+            },
+            "evaluation": {
+                "validation": {
+                    "row_count": val_model_row.get("row_count"),
+                    "balanced_accuracy": val_model_row.get("balanced_accuracy"),
+                    "accuracy": val_model_row.get("accuracy"),
+                    "f1": val_model_row.get("f1"),
+                    "matthews_corrcoef": val_model_row.get("matthews_corrcoef"),
+                    "baselines": val_baselines,
+                },
+                "shared_holdout": {
+                    "term": str(holdout_ctx.get("term") or "shared project holdout"),
+                    "target_start": holdout_start,
+                    "target_end": holdout_end,
+                    "row_count": holdout_model_row.get("row_count") if holdout_model_row else None,
+                    "balanced_accuracy": holdout_model_row.get("balanced_accuracy") if holdout_model_row else None,
+                    "accuracy": holdout_model_row.get("accuracy") if holdout_model_row else None,
+                    "f1": holdout_model_row.get("f1") if holdout_model_row else None,
+                    "matthews_corrcoef": holdout_model_row.get("matthews_corrcoef") if holdout_model_row else None,
+                    "baselines": holdout_baselines,
+                },
+            },
+            "available_target_dates": holdout_dates or [str(r["target_date"]) for r in rows[-30:]],
+            "limitations": list(comparison.summary.get("limitations", [])),
+            "disclaimer": ACADEMIC_DISCLAIMER,
         }
 
 

@@ -19,6 +19,7 @@ import {
   newsSchema,
   portfoliosSchema,
   predictionSchema,
+  selectedPredictionSchema,
   snapshotsSchema,
   sourceSchema,
   tradesSchema,
@@ -60,6 +61,7 @@ import type {
   NewsResponse,
   PortfoliosResponse,
   PredictionResponse,
+  SelectedPredictionResponse,
   SnapshotsResponse,
   SourceResponse,
   TradesResponse,
@@ -1110,6 +1112,26 @@ export class PaisaApiClient {
     const response = await this.request(
       `/predict/${encodeURIComponent(ticker)}`,
       predictionSchema,
+      signal,
+    );
+    if (response.ticker !== ticker.toUpperCase()) {
+      throw new ApiError(
+        "The PAISA API returned a prediction for a different ticker.",
+        "malformed",
+      );
+    }
+    return response;
+  }
+
+  async getSelectedPrediction(
+    ticker: string,
+    targetDate?: string,
+    signal?: AbortSignal,
+  ): Promise<SelectedPredictionResponse> {
+    const query = targetDate ? `?target_date=${encodeURIComponent(targetDate)}` : "";
+    const response = await this.request(
+      `/api/v1/predictions/selected/${encodeURIComponent(ticker)}${query}`,
+      selectedPredictionSchema,
       signal,
     );
     if (response.ticker !== ticker.toUpperCase()) {

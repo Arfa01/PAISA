@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from paisa.api.news import router as news_router
 from paisa.api.explanations_router import router as explanations_v1_router
 from paisa.api.router_v1 import router as results_v1_router
+from paisa.api.selected_prediction_router import router as selected_prediction_v1_router
 from paisa.api.schemas import HealthResponse
 from paisa.config import get_paths
 from paisa.features import FEATURE_COLUMNS
@@ -235,3 +236,4 @@ def predict(ticker: str) -> dict[str, Any]:
 app.include_router(results_v1_router)
 app.include_router(news_router)
 app.include_router(explanations_v1_router)
+app.include_router(selected_prediction_v1_router)

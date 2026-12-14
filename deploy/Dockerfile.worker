@@ -1,0 +1,22 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app/src \
+    TF_CPP_MIN_LOG_LEVEL=2
+
+WORKDIR /app
+
+COPY requirements.txt requirements-core.txt requirements-ml.txt requirements-backtesting.txt requirements-dev.txt requirements-explainability.txt requirements-lstm.txt ./
+RUN pip install --no-cache-dir \
+    -r requirements-core.txt \
+    -r requirements-ml.txt \
+    -r requirements-backtesting.txt \
+    -r requirements-explainability.txt \
+    -r requirements-lstm.txt
+
+COPY src ./src
+COPY scripts ./scripts
+COPY configs ./configs
+
+CMD ["python", "scripts/run_control_worker.py", "--runs-root", "/runs", "--poll-seconds", "2"]

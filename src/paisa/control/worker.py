@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 import hashlib
 import io
@@ -379,13 +379,15 @@ def _fetch_pypsx_csv_bytes(ctx: JobContext, ticker: str) -> bytes:
         or os.getenv("PYPSX_API_SECRET_KEY", "")
     )
     provider = PyPsxApiProvider(key_id=key_id, secret_key=secret_key)
-    df = provider.fetch_daily_history(
-        ticker=ticker,
-        start_date=date(2020, 1, 1),
-        end_date=date.today(),
+    df = provider.fetch_history(
+        symbol=ticker,
+        start=date(2020, 1, 1),
+        end=date.today(),
     )
     if df is None or df.empty:
         raise RuntimeError(f"pypsx returned zero rows for {ticker}.")
+    if "ticker" not in df.columns:
+        df.insert(1, "ticker", ticker.strip().upper())
     buf = io.StringIO()
     df.to_csv(buf, index=False)
     return buf.getvalue().encode("utf-8")
@@ -593,23 +595,42 @@ def _default_refresh_news_handler(
         staged_out.mkdir(parents=True, exist_ok=True)
         ran_any = False
         if news_sources.get("gdelt", True):
-            gdelt_cfg = Path(
+            gdelt_template = Path(
                 os.getenv(
                     "PAISA_NEWS_GDELT_CONFIG",
                     str(repo_root / "configs" / "news" / "gdelt_ogdc_history.example.json"),
                 )
             )
-            _run_fixed_script(
-                ctx,
-                build_refresh_news_argv(
-                    repo_root=repo_root,
-                    provider="gdelt-doc",
-                    config_path=gdelt_cfg,
-                    output_dir=staged_out,
-                    database_path=staged_db,
-                    storage_root=ctx.staging_dir,
-                ),
+            gdelt_cfg = ctx.staging_dir / "gdelt_rolling_config.json"
+            tpl = json.loads(gdelt_template.read_text(encoding="utf-8"))
+            now_utc = datetime.now(timezone.utc)
+            start_utc = now_utc - timedelta(days=7)
+            tpl["query"] = (
+                "Pakistan (OGDC OR OGDCL OR petroleum OR oil OR PSX) sourcelang:english"
             )
+            tpl["minimum_interval_seconds"] = 6
+            tpl["backoff_initial_seconds"] = 6
+            tpl["max_retries"] = 4
+            tpl["max_requests_per_run"] = 8
+            tpl["windows"] = [
+                {
+                    "window_id": f"pk-energy-rolling-7d-{now_utc.strftime('%Y-%m-%d')}",
+                    "start_datetime": start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "end_datetime": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "enabled": True,
+                }
+            ]
+            gdelt_cfg.write_text(json.dumps(tpl, indent=2), encoding="utf-8")
+            argv = build_refresh_news_argv(
+                repo_root=repo_root,
+                provider="gdelt-doc",
+                config_path=gdelt_cfg,
+                output_dir=staged_out,
+                database_path=staged_db,
+                storage_root=ctx.staging_dir,
+            )
+            argv.append("--allow-partial")
+            _run_fixed_script(ctx, argv)
             ran_any = True
         if news_sources.get("dawn_rss", False):
             rss_cfg = Path(
@@ -823,11 +844,14 @@ def _default_rebuild_experiment_pack_handler(
             raise RuntimeError(
                 "PAISA_EXPERIMENT_SOURCE_DIR is not configured for offline experiment pack rebuild."
             )
-        manifest = build_experiment_comparison_pack(
-            experiment_dir=Path(exp_dir_raw),
-            output_root=staged_exp_root,
+        fold_reps = int(os.getenv("PAISA_FOLD_BOOTSTRAP_REPS", "200"))
+        staged_pack = Path(
+            build_experiment_comparison_pack(
+                experiment_dir=Path(exp_dir_raw),
+                output_root=staged_exp_root,
+                fold_bootstrap_reps=fold_reps,
+            )
         )
-        staged_pack = staged_exp_root / manifest["run_id"]
 
     promoted = promote_verified_pack(
         staged_pack_dir=staged_pack,

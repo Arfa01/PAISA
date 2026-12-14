@@ -224,10 +224,13 @@ function assertRequestedPage(
 
 function normalizeBaseUrl(value: string): string {
   const trimmed = value.trim().replace(/\/+$/, "");
-  if (!/^https?:\/\//i.test(trimmed)) {
-    throw new Error("VITE_PAISA_API_BASE_URL must be an HTTP(S) URL");
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
   }
-  return trimmed;
+  if (/^\/(?!\/)[A-Za-z0-9/_-]*$/.test(trimmed)) {
+    return trimmed;
+  }
+  throw new Error("VITE_PAISA_API_BASE_URL must be an HTTP(S) URL or a safe root-relative path");
 }
 
 export function configuredApiBaseUrl(): string {

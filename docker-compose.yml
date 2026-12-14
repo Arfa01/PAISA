@@ -38,7 +38,7 @@ services:
   paisa-worker:
     build:
       context: .
-      dockerfile: deploy/Dockerfile.api
+      dockerfile: deploy/Dockerfile.worker
     restart: unless-stopped
     command: ["python", "scripts/run_control_worker.py", "--runs-root", "/runs", "--poll-seconds", "2"]
     environment:
@@ -49,6 +49,8 @@ services:
       PAISA_UNIFIED_COMPARISON_ROOT: "/runs/model_comparisons"
       PAISA_MODEL_TRAINING_ROOT: "/runs/model_training"
       PAISA_EXPERIMENT_SOURCE_DIR: "${PAISA_EXPERIMENT_SOURCE_DIR:-/runs/sentiment_experiment}"
+      PYPSX_API_KEY_ID: "${PYPSX_API_KEY_ID:-}"
+      PYPSX_API_SECRET_KEY: "${PYPSX_API_SECRET_KEY:-}"
     volumes:
       - "${PAISA_RUNS_DIR:?Set PAISA_RUNS_DIR in .env}:/runs:rw"
       - "${PAISA_V0_DIR:?Set PAISA_V0_DIR in .env}:/v0:ro"
@@ -74,6 +76,6 @@ services:
     restart: unless-stopped
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
-      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env}"
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
     depends_on:
       - paisa-web

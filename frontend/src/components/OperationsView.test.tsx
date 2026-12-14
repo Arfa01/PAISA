@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { PaisaApiClient } from "../api/client";
+import { PaisaApiClient } from "../api/client";
 import type { AuthSession } from "../api/controlSchemas";
 import { ACADEMIC_DISCLAIMER } from "../api/schemas";
 import { App } from "../App";
@@ -224,5 +224,11 @@ describe("Task 7 Phase 4: Login gate & OperationsView", () => {
       );
     });
     expect(secretInput.value).toBe("");
+  });
+
+  it("accepts safe root-relative base paths like /admindashboard and rejects protocol-relative URLs", () => {
+    const rel = new PaisaApiClient("/admindashboard/");
+    expect(rel.baseUrl).toBe("/admindashboard");
+    expect(() => new PaisaApiClient("//evil.example")).toThrow();
   });
 });

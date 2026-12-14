@@ -32,8 +32,8 @@ from paisa.control.worker import (
     JobContext,
     JobType,
     JobWorker,
-    PackPromotionError,
     PriceSnapshotValidationError,
+    latest_live_price_snapshot,
     promote_verified_pack,
     write_dated_price_snapshot,
 )
@@ -327,3 +327,139 @@ def test_manual_model_promote_verifies_sha256_and_queues_forecast(
     fresh = client.get("/api/v1/system/freshness")
     assert fresh.status_code == 200
     assert fresh.json()["active_comparison_run_id"] == "CMP-20261214-150000-OGDC-candidate"
+
+
+def test_recover_stale_running_jobs_unblocks_queue(phase2_env: dict[str, Any]) -> None:
+    store = ControlStore(phase2_env["db_path"])
+    secrets_store = EncryptedSecretsStore(
+        phase2_env["secrets_path"], master_key=phase2_env["master_key"]
+    )
+    job = store.enqueue_job(
+        job_type=JobType.REFRESH_NEWS.value,
+        trigger_source="manual",
+        requested_by="waqas-admin",
+    )
+    claimed = store.claim_next_queued_job()
+    assert claimed is not None and claimed["status"] == "running"
+
+    # Simulate worker crash & restart: recover_stale_jobs marks it failed and frees the lock
+    worker = JobWorker(store=store, secrets=secrets_store, runs_root=phase2_env["runs_root"])
+    recovered = worker.recover_stale_jobs()
+    assert recovered == [job["job_id"]]
+    stale = store.get_job(job["job_id"])
+    assert stale is not None and stale["status"] == "failed"
+
+    # Subsequent job enqueues cleanly without 409
+    next_job = store.enqueue_job(
+        job_type=JobType.REBUILD_FORECAST_ONLY.value,
+        trigger_source="manual",
+        requested_by="waqas-admin",
+    )
+    assert next_job["status"] == "queued"
+
+
+def test_dated_price_snapshot_refuses_overwrite_and_verifies_sha256(tmp_path: Path) -> None:
+    runs_root = tmp_path / "runs"
+    csv_v1 = b"date,open,high,low,close,volume\n2026-12-11,101,103,100,102.0,1500\n"
+    csv_v2 = b"date,open,high,low,close,volume\n2026-12-11,101,103,100,105.0,1500\n"
+
+    snap = write_dated_price_snapshot(
+        runs_root=runs_root,
+        job_id="JOB-20261214-120000-111111",
+        ticker="OGDC",
+        raw_csv=csv_v1,
+    )
+    # Identical content is idempotent
+    snap_same = write_dated_price_snapshot(
+        runs_root=runs_root,
+        job_id="JOB-20261214-120001-111111",
+        ticker="OGDC",
+        raw_csv=csv_v1,
+    )
+    assert snap_same["sha256"] == snap["sha256"]
+
+    # Different digest for the same date MUST be refused
+    with pytest.raises(PriceSnapshotValidationError, match="Refusing to overwrite"):
+        write_dated_price_snapshot(
+            runs_root=runs_root,
+            job_id="JOB-20261214-120002-111111",
+            ticker="OGDC",
+            raw_csv=csv_v2,
+        )
+
+    # Valid snapshot passes latest_live_price_snapshot verification
+    assert latest_live_price_snapshot(runs_root, "OGDC") == Path(snap["path"])
+
+    # Tampering the snapshot CSV causes latest_live_price_snapshot to fail closed
+    Path(snap["path"]).write_bytes(csv_v2)
+    with pytest.raises(PriceSnapshotValidationError, match="SHA-256 mismatch"):
+        latest_live_price_snapshot(runs_root, "OGDC")
+
+
+def test_cancel_checked_before_promote_never_reports_cancelled_after_live(
+    phase2_env: dict[str, Any],
+) -> None:
+    store = ControlStore(phase2_env["db_path"])
+    secrets_store = EncryptedSecretsStore(
+        phase2_env["secrets_path"], master_key=phase2_env["master_key"]
+    )
+    forecasts_root = phase2_env["runs_root"] / "forecasts"
+    forecasts_root.mkdir(parents=True)
+
+    # Case 1: cancel arrives BEFORE promote -> job is cancelled and pack is NOT promoted
+    def cancel_before_promote(ctx: JobContext) -> dict[str, Any]:
+        staged = ctx.staging_dir / "FCT-20261214-180000-OGDC"
+        staged.mkdir()
+        (staged / "ok.txt").write_text("ok", encoding="utf-8")
+        store.request_cancel(ctx.job["job_id"])
+        promote_verified_pack(
+            staged_pack_dir=staged,
+            target_root=forecasts_root,
+            verifier=lambda _p: None,
+            cancel_check=ctx.is_cancel_requested,
+        )
+        return {}
+
+    store.enqueue_job(
+        job_type=JobType.REBUILD_FORECAST_ONLY.value,
+        trigger_source="manual",
+        requested_by="waqas-admin",
+    )
+    worker1 = JobWorker(
+        store=store,
+        secrets=secrets_store,
+        runs_root=phase2_env["runs_root"],
+        handlers={JobType.REBUILD_FORECAST_ONLY: cancel_before_promote},
+    )
+    res1 = worker1.run_once()
+    assert res1 is not None and res1["status"] == "cancelled"
+    assert not (forecasts_root / "FCT-20261214-180000-OGDC").exists()
+
+    # Case 2: cancel arrives AFTER promote -> pack is live so job reports succeeded
+    def cancel_after_promote(ctx: JobContext) -> dict[str, Any]:
+        staged = ctx.staging_dir / "FCT-20261214-180500-OGDC"
+        staged.mkdir()
+        (staged / "ok.txt").write_text("live", encoding="utf-8")
+        promoted = promote_verified_pack(
+            staged_pack_dir=staged,
+            target_root=forecasts_root,
+            verifier=lambda _p: None,
+            cancel_check=ctx.is_cancel_requested,
+        )
+        store.request_cancel(ctx.job["job_id"])
+        return {"forecast_id": promoted.name}
+
+    store.enqueue_job(
+        job_type=JobType.REBUILD_FORECAST_ONLY.value,
+        trigger_source="manual",
+        requested_by="waqas-admin",
+    )
+    worker2 = JobWorker(
+        store=store,
+        secrets=secrets_store,
+        runs_root=phase2_env["runs_root"],
+        handlers={JobType.REBUILD_FORECAST_ONLY: cancel_after_promote},
+    )
+    res2 = worker2.run_once()
+    assert res2 is not None and res2["status"] == "succeeded"
+    assert (forecasts_root / "FCT-20261214-180500-OGDC" / "ok.txt").exists()

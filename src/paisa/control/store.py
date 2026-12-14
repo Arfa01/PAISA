@@ -535,6 +535,40 @@ class ControlStore:
         finally:
             conn.close()
 
+    def recover_stale_running_jobs(
+        self, *, reason: str = "Worker restarted while job was running; marked failed."
+    ) -> list[str]:
+        """Mark any leftover ``running`` jobs as ``failed`` on worker startup."""
+        now_iso = utc_now_iso()
+        conn = sqlite3.connect(str(self.db_path), timeout=10.0, isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA foreign_keys=ON;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            rows = conn.execute("SELECT job_id FROM jobs WHERE status = 'running'").fetchall()
+            recovered = [str(r["job_id"]) for r in rows]
+            if recovered:
+                conn.execute(
+                    """
+                    UPDATE jobs
+                    SET status = 'failed',
+                        finished_at_utc = ?,
+                        error_message = ?
+                    WHERE status = 'running'
+                    """,
+                    (now_iso, reason),
+                )
+            conn.execute("COMMIT;")
+            return recovered
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.close()
+
     def claim_next_queued_job(self) -> dict[str, Any] | None:
         """Atomically claim the oldest queued job if none is currently running."""
         now_iso = utc_now_iso()

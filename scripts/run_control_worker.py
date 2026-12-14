@@ -30,6 +30,7 @@ def main() -> None:
         runs_root=args.runs_root,
     )
     if args.once:
+        worker.recover_stale_jobs()
         worker.run_once()
     else:
         worker.run_forever(poll_interval_seconds=args.poll_seconds)

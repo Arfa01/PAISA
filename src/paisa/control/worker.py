@@ -57,6 +57,10 @@ class PackPromotionError(RuntimeError):
     """Raised when a staged pack fails verification before promotion."""
 
 
+class JobCancelledError(RuntimeError):
+    """Raised when a job is cancelled before promoting any output."""
+
+
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -153,8 +157,25 @@ def write_dated_price_snapshot(
     live_dir.mkdir(parents=True, exist_ok=True)
     live_csv = live_dir / f"{snap_date}.csv"
     live_sha = live_dir / f"{snap_date}.csv.sha256"
-    os.replace(staged_csv, live_csv)
-    os.replace(staged_sha, live_sha)
+
+    if live_csv.exists():
+        existing_digest = _sha256_bytes(live_csv.read_bytes())
+        if existing_digest != digest:
+            staged_csv.unlink(missing_ok=True)
+            staged_sha.unlink(missing_ok=True)
+            raise PriceSnapshotValidationError(
+                f"Refusing to overwrite existing dated price snapshot {live_csv.name} "
+                "with a different SHA-256 digest."
+            )
+        # Idempotent identical snapshot: ensure sidecar exists, clean staging
+        if not live_sha.exists():
+            os.replace(staged_sha, live_sha)
+        else:
+            staged_sha.unlink(missing_ok=True)
+        staged_csv.unlink(missing_ok=True)
+    else:
+        os.replace(staged_csv, live_csv)
+        os.replace(staged_sha, live_sha)
 
     return {
         "ticker": sym,
@@ -164,6 +185,23 @@ def write_dated_price_snapshot(
         "sha256": digest,
         "path": str(live_csv),
     }
+
+
+def verify_price_snapshot_file(csv_path: Path) -> str:
+    """Verify that ``csv_path`` has a matching ``.sha256`` sidecar (fail-closed)."""
+    if not csv_path.is_file() or csv_path.is_symlink():
+        raise PriceSnapshotValidationError(f"Price snapshot does not exist: {csv_path}")
+    sha_path = Path(f"{csv_path}.sha256")
+    if not sha_path.is_file() or sha_path.is_symlink():
+        raise PriceSnapshotValidationError(f"Missing .sha256 sidecar for {csv_path.name}.")
+    expected_line = sha_path.read_text(encoding="utf-8").strip()
+    expected_digest = expected_line.split()[0] if expected_line else ""
+    actual_digest = _sha256_bytes(csv_path.read_bytes())
+    if not expected_digest or actual_digest != expected_digest:
+        raise PriceSnapshotValidationError(
+            f"SHA-256 mismatch for live price snapshot {csv_path.name}."
+        )
+    return actual_digest
 
 
 def latest_live_price_snapshot(runs_root: Path, ticker: str) -> Path | None:
@@ -178,7 +216,11 @@ def latest_live_price_snapshot(runs_root: Path, ticker: str) -> Path | None:
         for p in live_dir.iterdir()
         if p.is_file() and not p.is_symlink() and p.name.endswith(".csv")
     )
-    return csvs[-1] if csvs else None
+    if not csvs:
+        return None
+    latest = csvs[-1]
+    verify_price_snapshot_file(latest)
+    return latest
 
 
 def promote_verified_pack(
@@ -186,19 +228,27 @@ def promote_verified_pack(
     staged_pack_dir: Path,
     target_root: Path,
     verifier: Callable[[Path], Any],
+    cancel_check: Callable[[], bool] | None = None,
 ) -> Path:
     """Verify a staged pack directory via ``verifier``, then atomically promote it.
 
-    If ``verifier`` raises or the target already exists, nothing in ``target_root``
-    is overwritten or deleted.
+    Checks ``cancel_check`` BEFORE promotion so a cancelled job never publishes
+    a live pack. If ``verifier`` raises or the target already exists, nothing in
+    ``target_root`` is overwritten or deleted.
     """
     if not staged_pack_dir.is_dir() or staged_pack_dir.is_symlink():
         raise PackPromotionError(f"Staged pack directory does not exist: {staged_pack_dir}")
+
+    if cancel_check is not None and cancel_check():
+        raise JobCancelledError("Job cancelled before pack verification/promotion.")
 
     try:
         verifier(staged_pack_dir)
     except Exception as exc:
         raise PackPromotionError(f"Staged pack failed verification: {exc}") from exc
+
+    if cancel_check is not None and cancel_check():
+        raise JobCancelledError("Job cancelled after verification, before atomic promotion.")
 
     target_root.mkdir(parents=True, exist_ok=True)
     dest = target_root / staged_pack_dir.name
@@ -274,6 +324,7 @@ def _default_rebuild_forecast_handler(ctx: JobContext) -> dict[str, Any]:
         staged_pack_dir=staged_pack,
         target_root=ctx.runs_root / "forecasts",
         verifier=verify_forecast_pack,
+        cancel_check=ctx.is_cancel_requested,
     )
     ctx.log(f"Verified and promoted forecast pack {promoted.name}.")
     return {
@@ -324,6 +375,10 @@ class JobWorker:
         if handlers:
             self.handlers.update(handlers)
 
+    def recover_stale_jobs(self) -> list[str]:
+        """Recover any jobs left in ``running`` state after a worker crash."""
+        return self.store.recover_stale_running_jobs()
+
     def run_once(self) -> dict[str, Any] | None:
         """Claim and run at most one queued job. Returns final job dict or ``None``."""
         job = self.store.claim_next_queued_job()
@@ -345,14 +400,15 @@ class JobWorker:
             job_type = JobType(job["job_type"])
             handler = self.handlers[job_type]
             ctx.log(f"Starting job {job_id} ({job_type.value}).")
-            summary = handler(ctx)
             if ctx.is_cancel_requested():
-                ctx.log("Job cancelled before completion.", level="WARNING")
-                return self.store.complete_job(
-                    job_id, status="cancelled", error_message="Cancelled by admin."
-                )
+                raise JobCancelledError("Job cancelled before handler started.")
+            summary = handler(ctx)
             ctx.log(f"Completed job {job_id} successfully.")
             return self.store.complete_job(job_id, status="succeeded", summary=summary)
+        except JobCancelledError as exc:
+            msg = self.secrets.scrub_secrets(str(exc))
+            ctx.log(msg, level="WARNING")
+            return self.store.complete_job(job_id, status="cancelled", error_message=msg)
         except Exception as exc:
             err = self.secrets.scrub_secrets(str(exc))
             ctx.log(f"Job failed: {err}", level="ERROR")
@@ -361,6 +417,7 @@ class JobWorker:
             shutil.rmtree(staging_dir, ignore_errors=True)
 
     def run_forever(self, *, poll_interval_seconds: float = 2.0) -> None:
+        self.recover_stale_jobs()
         while True:
             ran = self.run_once()
             if ran is None:

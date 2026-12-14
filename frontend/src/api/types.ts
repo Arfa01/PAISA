@@ -852,6 +852,114 @@ export interface PredictionResponse {
   disclaimer: string;
 }
 
+export interface SelectedModelBaselineMetrics {
+  label?: string;
+  accuracy: number | null;
+  balanced_accuracy: number | null;
+  f1: number | null;
+  matthews_corrcoef?: number | null;
+  row_count?: number | null;
+}
+
+export interface SelectedModelEvalSplit {
+  term?: string;
+  target_start?: string;
+  target_end?: string;
+  row_count: number | null;
+  balanced_accuracy: number | null;
+  accuracy: number | null;
+  f1: number | null;
+  matthews_corrcoef: number | null;
+  baselines: Record<string, SelectedModelBaselineMetrics>;
+}
+
+export interface SelectedLocalContribution {
+  feature_name: string;
+  feature_value: number;
+  shap_value: number;
+  rank: number;
+}
+
+export interface SelectedLocalExplanation {
+  explanation_run_id: string;
+  source_pack_run_id: string;
+  explainer_method: string;
+  expected_value: number;
+  probability_up: number;
+  additivity_error: number;
+  top_contributions: SelectedLocalContribution[];
+  contributions: SelectedLocalContribution[];
+  interpretation_policy: string | null;
+}
+
+export interface SelectedStaleness {
+  last_trading_day: string;
+  data_age_trading_days: number;
+  is_data_stale: boolean;
+  stale_data_warning: string | null;
+}
+
+export interface SelectedActualOutcome {
+  actual_class: 0 | 1;
+  actual_direction: "up" | "down";
+  prediction_correct: boolean;
+}
+
+export interface SelectedParityCheck {
+  feature_date: string;
+  target_date: string;
+  reproduced_probability_up: number;
+  stored_probability_up: number;
+  max_abs_diff: number;
+  tolerance: number;
+  passed: boolean;
+}
+
+export interface SelectedPredictionResponse {
+  schema_version: string;
+  mode: "forecast" | "evaluated_past_session";
+  ticker: string;
+  comparison_id: string;
+  verification_status: string;
+  forecast_id: string | null;
+  generated_at: string | null;
+  estimated_next_session_date: string | null;
+  forecast_session_label: string | null;
+  staleness: SelectedStaleness | null;
+  actual_outcome: SelectedActualOutcome | null;
+  parity_check: SelectedParityCheck | null;
+  selected_model: {
+    variant_id: string;
+    registered_model_id: string;
+    algorithm: string;
+    label: string;
+    selection_scope: string;
+    selection_criterion: string;
+    training_run_id: string | null;
+    trained_at: string | null;
+  };
+  data_provider: string | null;
+  feature_date: string;
+  target_date: string;
+  latest_data_date: string;
+  prediction: {
+    target: string;
+    predicted_direction: "up" | "down";
+    predicted_class: 0 | 1;
+    confidence: number;
+    class_probabilities: { down: number; up: number };
+  };
+  evaluation: {
+    validation: SelectedModelEvalSplit;
+    shared_holdout: SelectedModelEvalSplit;
+  };
+  local_explanation: SelectedLocalExplanation | null;
+  explanation_unavailable_reason?: string | null;
+  available_target_dates: string[];
+  limitations: string[];
+  disclaimer: string;
+}
+
 export type SentimentLabel = "negative" | "neutral" | "positive";
 
 export interface NewsArticle {

@@ -1630,3 +1630,103 @@ export const selectedPredictionSchema = z.object({
   limitations: z.array(text).max(MAX_UNPAGINATED_COLLECTION_SIZE),
   disclaimer: academicDisclaimer,
 });
+
+const finiteNumber = z.number().finite();
+
+const bootstrapComparisonSchema = z.object({
+  diff_bal_acc: finiteNumber,
+  ci_95_low: finiteNumber,
+  ci_95_high: finiteNumber,
+  p_value: finiteNumber.min(0).max(1),
+  significant_05: z.boolean(),
+  block_size_days: integer.positive(),
+  n_boot: integer.positive(),
+});
+
+const experimentPortfolioOutcomeSchema = z.object({
+  source_comparison_id: text,
+  ending_equity_pkr: finiteNumber,
+  total_return: finiteNumber,
+  maximum_drawdown: finiteNumber,
+  number_of_trades: nonNegativeInteger,
+  buy_and_hold_total_return: finiteNumber.nullable(),
+});
+
+export const experimentComparisonRecordSchema = z.object({
+  stock: text,
+  model_id: text,
+  arm: text,
+  label: text,
+  test_period: text,
+  is_repeated_evaluation: z.boolean(),
+  open_price_verified: z.boolean(),
+  open_price_note: text,
+  rows: integer.positive(),
+  date_start: isoDate,
+  date_end: isoDate,
+  balanced_accuracy: finiteNumber,
+  mcc: finiteNumber,
+  accuracy: finiteNumber,
+  f1: finiteNumber,
+  pred_up_rate: finiteNumber,
+  actual_up_rate: finiteNumber,
+  baselines: z.object({
+    majority_class_bal_acc: finiteNumber,
+    majority_class_acc: finiteNumber,
+    prev_dir_bal_acc: finiteNumber,
+    prev_dir_mcc: finiteNumber,
+    prev_dir_acc: finiteNumber,
+    buy_and_hold_return: finiteNumber,
+  }),
+  bootstrap_vs_price_only: bootstrapComparisonSchema.nullable(),
+  bootstrap_vs_macro: bootstrapComparisonSchema.nullable(),
+  portfolio_result: experimentPortfolioOutcomeSchema.nullable(),
+});
+
+export const experimentComparisonPackSchema = z.object({
+  schema_version: text,
+  run_id: text,
+  status: z.literal("PASS"),
+  manifest_sha256: sha256,
+  created_at_utc: text,
+  record_count: integer.positive(),
+  timing_policy: text,
+  significance_policy: text,
+  dimensions: z.object({
+    stocks: z
+      .array(
+        z.object({
+          id: text,
+          label: text,
+          open_price_verified: z.boolean(),
+        }),
+      )
+      .min(1),
+    models: z.array(z.object({ id: text, label: text })).min(1),
+    arms: z.array(z.object({ id: text, label: text })).min(1),
+    labels: z.array(z.object({ id: text, label: text })).min(1),
+    test_periods: z
+      .array(
+        z.object({
+          id: text,
+          label: text,
+          is_repeated_evaluation: z.boolean(),
+        }),
+      )
+      .min(1),
+  }),
+  source_provenance: z.record(z.string(), z.string()),
+  limitations: z.array(text).min(1),
+  disclaimer: academicDisclaimer,
+  records: z.array(experimentComparisonRecordSchema).min(1),
+});
+
+export const experimentComparisonListSchema = z.object({
+  default_run_id: text.nullable(),
+  runs: z.array(text),
+  disclaimer: academicDisclaimer,
+});
+
+export type ExperimentComparisonRecord = z.infer<typeof experimentComparisonRecordSchema>;
+export type ExperimentComparisonPack = z.infer<typeof experimentComparisonPackSchema>;
+export type ExperimentComparisonList = z.infer<typeof experimentComparisonListSchema>;

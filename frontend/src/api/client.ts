@@ -2,6 +2,10 @@ import type { ZodType } from "zod";
 
 import { containsProhibitedPublicArtifactText } from "./publicText";
 import {
+  experimentComparisonListSchema,
+  experimentComparisonPackSchema,
+  type ExperimentComparisonList,
+  type ExperimentComparisonPack,
   explanationDetailSchema,
   explanationRunListSchema,
   localExplanationSchema,
@@ -1153,6 +1157,26 @@ export class PaisaApiClient {
       throw new ApiError("The PAISA API returned news for a different ticker.", "malformed");
     }
     return response;
+  }
+
+  async listExperimentComparisons(
+    signal?: AbortSignal,
+  ): Promise<ExperimentComparisonList> {
+    return this.request(
+      "/api/v1/experiment-comparisons",
+      experimentComparisonListSchema,
+      signal,
+    );
+  }
+
+  async getExperimentComparison(
+    runId?: string,
+    signal?: AbortSignal,
+  ): Promise<ExperimentComparisonPack> {
+    const path = runId
+      ? `/api/v1/experiment-comparisons/${encodeURIComponent(runId)}`
+      : "/api/v1/experiment-comparisons/default";
+    return this.request(path, experimentComparisonPackSchema, signal);
   }
 }
 

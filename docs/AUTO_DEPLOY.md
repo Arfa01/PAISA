@@ -18,7 +18,7 @@ Workflow: [`.github/workflows/publish-images.yml`](../.github/workflows/publish-
 - **Images built & pushed:**
   - `ghcr.io/<owner>/paisa-api` (`deploy/Dockerfile.api`)
   - `ghcr.io/<owner>/paisa-worker` (`deploy/Dockerfile.worker`)
-  - `ghcr.io/<owner>/paisa-web` (`deploy/Dockerfile.frontend`, `VITE_BASE_PATH=/research/`)
+  - `ghcr.io/<owner>/paisa-web` (`deploy/Dockerfile.frontend`, `VITE_BASE_PATH=/`; investor platform at `/`, research dashboard at `/research/`)
 - **Tags & labels:** Full 40-char commit `<sha>`, `sha-<12>`, and `latest`, plus OCI label
   `org.opencontainers.image.revision=<sha>`.
 - **No secrets, data, or models in images:** `.dockerignore` excludes `.env*`, `data/`,
@@ -34,7 +34,8 @@ Workflow: [`.github/workflows/publish-images.yml`](../.github/workflows/publish-
 - [`deploy/docker-compose.ghcr.yml`](../deploy/docker-compose.ghcr.yml) layers GHCR image
   references over `docker-compose.prod.yml` without modifying `cloudflared` or volumes.
 - `paisa-web` binds strictly to `127.0.0.1:8089:8080` for the existing Cloudflared tunnel
-  serving `https://paisa.waqasuh.dev/research/`.
+  serving `https://paisa.waqasuh.dev/` (investor platform) and `/research/` (research dashboard).
+  The tunnel's public hostname must route the whole site (all paths) to `http://127.0.0.1:8089`.
 
 ## 3. Exact One-Time Setup Steps
 

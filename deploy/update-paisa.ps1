@@ -101,22 +101,22 @@ function Get-EnvFileValue {
 
 function Get-ComposeBaseArgs {
     param([switch]$BaseOnly)
-    $args = @(
+    $composeArgs = @(
         "compose",
         "-p", $ProjectName,
         "-f", (Join-Path $DeployDir $ComposeFile)
     )
     if (-not $BaseOnly) {
-        $args += @("-f", (Join-Path $DeployDir "deploy\docker-compose.ghcr.yml"))
+        $composeArgs += @("-f", (Join-Path $DeployDir "deploy\docker-compose.ghcr.yml"))
     }
     if ($UseGpu) {
         $gpuFile = Join-Path $DeployDir "docker-compose.gpu.yml"
         if (-not (Test-Path $gpuFile)) {
             throw "Requested -UseGpu but $gpuFile does not exist."
         }
-        $args += @("-f", $gpuFile)
+        $composeArgs += @("-f", $gpuFile)
     }
-    return $args
+    return $composeArgs
 }
 
 function Invoke-DockerCapture {
@@ -418,7 +418,18 @@ try {
                 Write-Log "Rollback to '$previousTag' threw an error: $($_.Exception.Message)" "ERROR"
             }
         } else {
-            Write-Log "No distinct previous GHCR tag available for rollback; manual recovery with docker-compose.prod.yml may be needed." "WARN"
+            Write-Log "No previous GHCR tag; restoring the locally built images from $ComposeFile (no pull, no build)..." "WARN"
+            try {
+                $baseOnly = Get-ComposeBaseArgs -BaseOnly
+                Invoke-Docker -Arguments ($baseOnly + @("up", "-d", "--no-build", "--no-deps") + $AppServices) | Out-Null
+                if (Test-PaisaStackHealthy -TimeoutSeconds $HealthTimeoutSeconds) {
+                    Write-Log "Restored the locally built images and they pass health checks." "WARN"
+                } else {
+                    Write-Log "Restored local images did NOT pass health checks; manual recovery needed." "ERROR"
+                }
+            } catch {
+                Write-Log "Restoring local images threw an error: $($_.Exception.Message)" "ERROR"
+            }
         }
         exit 1
     }

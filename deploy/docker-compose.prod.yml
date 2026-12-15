@@ -12,7 +12,7 @@ services:
     environment:
       PAISA_AUTH_ENABLED: "${PAISA_AUTH_ENABLED:-true}"
       PAISA_COOKIE_SECURE: "${PAISA_COOKIE_SECURE:-true}"
-      PAISA_COOKIE_PATH: "${PAISA_COOKIE_PATH:-/research}"
+      PAISA_COOKIE_PATH: "${PAISA_COOKIE_PATH:-/}"
       PAISA_TRUST_PROXY: "${PAISA_TRUST_PROXY:-true}"
       PAISA_ADMIN_USERNAME: "${PAISA_ADMIN_USERNAME:-admin}"
       PAISA_ADMIN_PASSWORD_HASH: "${PAISA_ADMIN_PASSWORD_HASH:?Set PAISA_ADMIN_PASSWORD_HASH in .env}"
@@ -64,7 +64,7 @@ services:
     image: paisa-web:research
     restart: unless-stopped
     environment:
-      PAISA_BASE_PATH: "${PAISA_BASE_PATH:-/research}"
+      PAISA_BASE_PATH: "${PAISA_BASE_PATH:-/}"
     ports:
       - "127.0.0.1:8089:8080"
     depends_on:

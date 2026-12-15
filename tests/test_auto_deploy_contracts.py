@@ -29,7 +29,8 @@ def test_publish_images_workflow_security_and_triggers() -> None:
     publish = doc["jobs"]["publish"]
     assert publish["permissions"] == {"contents": "read", "packages": "write"}
     assert "conclusion == 'success'" in publish["if"]
-    assert publish["env"]["VITE_BASE_PATH"] == "/research/"
+    assert publish["env"]["VITE_BASE_PATH"] == "/"
+    assert publish["env"]["VITE_PAISA_API_BASE_URL"] == "/"
 
     # Every GitHub Action must be pinned to a 40-char commit SHA
     uses_refs = [step["uses"] for step in publish["steps"] if "uses" in step]
@@ -77,7 +78,7 @@ def test_prod_and_ghcr_compose_files_match_server_stack_without_secrets() -> Non
     prod = yaml.safe_load(prod_text)
     assert set(prod["services"]) == {"paisa-api", "paisa-worker", "paisa-web", "cloudflared"}
     assert prod["services"]["paisa-web"]["ports"] == ["127.0.0.1:8089:8080"]
-    assert prod["services"]["paisa-web"]["environment"]["PAISA_BASE_PATH"] == "${PAISA_BASE_PATH:-/research}"
+    assert prod["services"]["paisa-web"]["environment"]["PAISA_BASE_PATH"] == "${PAISA_BASE_PATH:-/}"
     assert prod["services"]["paisa-api"]["environment"]["PAISA_SECRETS_FILE"] == "/state/secrets.enc"
 
     ghcr = yaml.safe_load((REPO_ROOT / "deploy" / "docker-compose.ghcr.yml").read_text(encoding="utf-8"))

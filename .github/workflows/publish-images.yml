@@ -32,7 +32,8 @@ jobs:
       packages: write
     env:
       REGISTRY: ghcr.io
-      VITE_BASE_PATH: /research/
+      VITE_BASE_PATH: /
+      VITE_PAISA_API_BASE_URL: /
     steps:
       - name: Resolve target commit SHA
         id: target
@@ -136,7 +137,7 @@ jobs:
 
           build_and_audit "api" "deploy/Dockerfile.api"
           build_and_audit "worker" "deploy/Dockerfile.worker"
-          build_and_audit "web" "deploy/Dockerfile.frontend" --build-arg "VITE_BASE_PATH=${VITE_BASE_PATH}"
+          build_and_audit "web" "deploy/Dockerfile.frontend" --build-arg "VITE_BASE_PATH=${VITE_BASE_PATH}" --build-arg "VITE_PAISA_API_BASE_URL=${VITE_PAISA_API_BASE_URL}"
 
       - name: Push verified images to GHCR
         shell: bash

@@ -9,6 +9,7 @@ import type {
 import { formatDate, formatNumber, formatPercent, humanize } from "../utils/format";
 import { useForecastStatus } from "../utils/forecastTime";
 import { NewsPanel } from "./NewsPanel";
+import type { PredictionHistory } from "../api/controlSchemas";
 
 const DEFAULT_TICKER = "OGDC";
 const SYNTHETIC_PROVIDERS = new Set(["sample"]);
@@ -135,7 +136,64 @@ export function PredictView({ client }: PredictViewProps) {
         />
       ) : null}
 
+      <LivePredictionHistory key={`${ticker}-${reload}`} client={client} ticker={ticker} />
       <NewsPanel client={client} ticker={ticker} />
+    </section>
+  );
+}
+
+function LivePredictionHistory({ client, ticker }: PredictViewProps & { ticker: string }) {
+  const [history, setHistory] = useState<PredictionHistory | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function load() {
+      try {
+        const result = await client.getPredictionHistory(ticker, controller.signal);
+        if (!controller.signal.aborted) setHistory(result);
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [client, ticker]);
+
+  return (
+    <section className="panel" aria-labelledby="prediction-history-title">
+      <h2 id="prediction-history-title">Live Prediction History</h2>
+      {failed ? <p role="alert">Prediction history is unavailable.</p> : !history ? (
+        <p role="status">Loading prediction history…</p>
+      ) : history.rows.length === 0 ? (
+        <p>No live forecasts have been recorded yet. Past forecasts are never backfilled.</p>
+      ) : (
+        <>
+          {history.hit_rate === null || history.previous_day_hit_rate === null ? (
+            <p>Waiting for enough closing prices to compare the live forecasts with the baseline.</p>
+          ) : (
+            <p>
+              Running hit rate {formatPercent(history.hit_rate)} · Previous-day direction{" "}
+              {formatPercent(history.previous_day_hit_rate)} · {history.scored_sessions} scored sessions
+            </p>
+          )}
+          <table>
+            <thead><tr><th>Session</th><th>Model</th><th>Forecast</th><th>Up probability</th><th>Outcome</th></tr></thead>
+            <tbody>
+              {history.rows.map((row) => (
+                <tr key={row.forecast_id}>
+                  <td>{formatDate(row.target_session_date)}</td>
+                  <td>{row.model_variant_id}</td>
+                  <td>{humanize(row.predicted_direction)}</td>
+                  <td>{formatPercent(row.probability_up)}</td>
+                  <td>{row.actual_direction ? humanize(row.actual_direction) : "Unscored"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {history && <p className="criteria-note">{history.disclaimer}</p>}
     </section>
   );
 }

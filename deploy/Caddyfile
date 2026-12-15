@@ -1,0 +1,28 @@
+{
+	auto_https off
+}
+
+:8080 {
+	@backend path /api/* /health /stocks /predict /news/*
+	handle @backend {
+		reverse_proxy paisa-api:8000
+	}
+
+	handle_path /research/* {
+		@sub_backend path /api/* /health /stocks /predict /news/*
+		handle @sub_backend {
+			reverse_proxy paisa-api:8000
+		}
+		handle {
+			root * /srv/frontend
+			try_files {path} /index.html
+			file_server
+		}
+	}
+
+	handle {
+		root * /srv/frontend
+		try_files {path} /index.html
+		file_server
+	}
+}

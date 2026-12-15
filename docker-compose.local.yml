@@ -1,0 +1,13 @@
+# Optional local loopback override for testing without Cloudflare Tunnel.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
+# Publishes ONLY on 127.0.0.1:8088 (never touches port 80, 8000, or 5173).
+
+services:
+  paisa-api:
+    environment:
+      PAISA_COOKIE_SECURE: "false"
+  paisa-web:
+    ports:
+      - "127.0.0.1:8088:8080"
+  cloudflared:
+    profiles: ["tunnel"]

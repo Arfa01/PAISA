@@ -180,6 +180,18 @@ def test_unsupported_language_is_a_structured_error_and_is_not_scored(
     assert mock_backend.batches == []
 
 
+@pytest.mark.parametrize("language", ["english", "English", "en", "en-US", "eng"])
+def test_english_language_spellings_from_news_providers_are_scored(
+    article, mock_backend, language
+):
+    result = score_articles(
+        [replace(article, language=language)],
+        backend=mock_backend,
+    )[0]
+
+    assert not isinstance(result, ArticleSentimentError)
+
+
 def test_missing_language_is_not_silently_assumed_to_be_english(
     article, mock_backend
 ):

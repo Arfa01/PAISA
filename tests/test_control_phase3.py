@@ -454,3 +454,29 @@ def test_all_job_argv_builders_parse_with_real_script_argparse(tmp_path: Path) -
     shap_args = shap_mod.parse_args(shap_argv[1:])
     assert shap_args.run_id == "XAI-20261214-120000-OGDC"
     assert shap_args.no_zip is True
+
+
+def test_run_fixed_script_includes_stdout_when_stderr_is_empty(tmp_path: Path) -> None:
+    from paisa.control.worker import _run_fixed_script
+
+    store = ControlStore(tmp_path / "control.sqlite3")
+    secrets = EncryptedSecretsStore(
+        tmp_path / "secrets.enc", master_key="phase3-master-key-at-least-32-chars"
+    )
+    job = store.enqueue_job(
+        job_type=JobType.REFRESH_NEWS.value, trigger_source="manual", requested_by="admin"
+    )
+    ctx = JobContext(
+        job=job,
+        store=store,
+        secrets=secrets,
+        runs_root=tmp_path / "runs",
+        staging_dir=tmp_path / "staging",
+    )
+    failing_script = tmp_path / "fail_stdout_only.py"
+    failing_script.write_text(
+        'import sys; print("{\"quality_status\": \"FAIL\", \"reason\": \"empty_window\"}"); sys.exit(1)\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match="empty_window"):
+        _run_fixed_script(ctx, [str(failing_script)])

@@ -369,9 +369,16 @@ def _run_fixed_script(
             ctx.log(line.strip())
     if proc.returncode != 0:
         stderr_tail = (proc.stderr or "").strip()[-1200:]
-        raise RuntimeError(
-            f"Subprocess exited with code {proc.returncode}: {stderr_tail or 'no stderr'}"
-        )
+        stdout_tail = (proc.stdout or "").strip()[-1200:]
+        if stderr_tail and stdout_tail:
+            detail = f"stderr={stderr_tail} | stdout={stdout_tail}"
+        elif stderr_tail:
+            detail = f"stderr={stderr_tail}"
+        elif stdout_tail:
+            detail = f"stdout={stdout_tail}"
+        else:
+            detail = "no output"
+        raise RuntimeError(f"Subprocess exited with code {proc.returncode}: {detail}")
 
 
 def _fetch_pypsx_csv_bytes(ctx: JobContext, ticker: str) -> bytes:
@@ -667,6 +674,8 @@ def _default_refresh_news_handler(
                 tpl["query"] = (
                     "Pakistan (OGDC OR OGDCL OR petroleum OR oil OR PSX) sourcelang:english"
                 )
+                tpl["read_timeout_seconds"] = 45
+                tpl["soft_total_timeout_seconds"] = 90
                 tpl["minimum_interval_seconds"] = 6
                 tpl["backoff_initial_seconds"] = 6
                 tpl["max_retries"] = 4

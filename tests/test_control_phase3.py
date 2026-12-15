@@ -491,6 +491,7 @@ def test_all_job_argv_builders_parse_with_real_script_argparse(tmp_path: Path) -
     assert sent_args.source_run_id == "NEWS-20261215-041441-a6c4ee"
     assert sent_args.database == str(tmp_path / "news.sqlite3")
     assert sent_args.allow_external_storage is True
+    assert sent_args.allow_partial is True
     assert sent_args.device == "cpu"
 
 

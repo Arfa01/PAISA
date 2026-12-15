@@ -81,7 +81,8 @@ def _language_is_supported(language: str | None) -> bool:
     if language is None:
         return False
     normalized = language.strip().lower().replace("_", "-")
-    return normalized == "en" or normalized.startswith("en-")
+    # GDELT reports the language name ("english"), RSS reports a BCP-47 tag.
+    return normalized in {"en", "eng", "english"} or normalized.startswith("en-")
 
 
 def _validate_source_timing(article: InferenceArticle) -> None:

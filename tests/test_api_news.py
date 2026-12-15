@@ -89,3 +89,24 @@ def test_news_rejects_unsafe_ticker(tmp_path, monkeypatch):
     monkeypatch.setenv("PAISA_NEWS_DB", str(tmp_path / "missing.sqlite3"))
 
     assert TestClient(app).get("/news/..%2Fetc").status_code in (404, 422)
+
+
+def test_news_reads_a_wal_database_from_a_read_only_mount(tmp_path, monkeypatch):
+    """The prod API mounts /news read-only; WAL files need -shm unless opened immutable."""
+    import sqlite3
+
+    db_path = tmp_path / "news.sqlite3"
+    _make_db(db_path)
+    with sqlite3.connect(db_path) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+    monkeypatch.setenv("PAISA_NEWS_DB", str(db_path))
+    opened: list[str] = []
+    real_connect = sqlite3.connect
+
+    def spy(target, *args, **kwargs):
+        opened.append(str(target))
+        return real_connect(target, *args, **kwargs)
+
+    monkeypatch.setattr("paisa.api.news.sqlite3.connect", spy)
+    assert TestClient(app).get("/news/ogdc").status_code == 200
+    assert any("immutable=1" in uri for uri in opened)

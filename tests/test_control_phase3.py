@@ -739,3 +739,38 @@ def test_unfinished_intraday_bar_dropped_before_1600_pkt_and_kept_after(tmp_path
     assert len(scored) == 1
     assert scored[0]["actual_direction"] == "up"
     assert scored[0]["predicted_direction"] == "up"
+
+
+def test_pypsx_live_csv_carries_provider_source_column(monkeypatch) -> None:
+    """Live snapshots need a ``source`` column or forecast packs report provider 'unknown'."""
+    import csv
+    import io
+
+    import pandas as pd
+
+    from paisa.control import worker as worker_module
+    from paisa.providers.pypsx_api_provider import PyPsxApiProvider
+
+    frame = pd.DataFrame(
+        {
+            "date": ["2026-12-11"],
+            "open": [1.0],
+            "high": [2.0],
+            "low": [0.5],
+            "close": [1.5],
+            "volume": [10],
+        }
+    )
+    monkeypatch.setattr(PyPsxApiProvider, "fetch_history", lambda self, **kwargs: frame.copy())
+
+    class _Secrets:
+        def get_secret_for_worker(self, name: str) -> str:
+            return "test-value"
+
+    class _Ctx:
+        secrets = _Secrets()
+
+    raw = worker_module._fetch_pypsx_csv_bytes(_Ctx(), "OGDC")
+    rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8"))))
+    assert rows[0]["source"] == "pypsx_api"
+    assert rows[0]["ticker"] == "OGDC"

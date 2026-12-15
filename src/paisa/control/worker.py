@@ -352,7 +352,7 @@ def _run_fixed_script(
     argv: list[str],
     *,
     extra_env: dict[str, str] | None = None,
-) -> None:
+) -> str:
     """Execute a fixed Python module/script via ``sys.executable`` (zero shell)."""
     env = dict(os.environ)
     if extra_env:
@@ -364,12 +364,13 @@ def _run_fixed_script(
         env=env,
         check=False,
     )
-    for line in (proc.stdout or "").splitlines():
+    stdout_text = proc.stdout or ""
+    for line in stdout_text.splitlines():
         if line.strip():
             ctx.log(line.strip())
     if proc.returncode != 0:
         stderr_tail = (proc.stderr or "").strip()[-1200:]
-        stdout_tail = (proc.stdout or "").strip()[-1200:]
+        stdout_tail = stdout_text.strip()[-1200:]
         if stderr_tail and stdout_tail:
             detail = f"stderr={stderr_tail} | stdout={stdout_tail}"
         elif stderr_tail:
@@ -379,6 +380,7 @@ def _run_fixed_script(
         else:
             detail = "no output"
         raise RuntimeError(f"Subprocess exited with code {proc.returncode}: {detail}")
+    return stdout_text
 
 
 def _fetch_pypsx_csv_bytes(ctx: JobContext, ticker: str) -> bytes:
@@ -528,6 +530,34 @@ def build_refresh_news_argv(
     ]
 
 
+def build_sentiment_inference_argv(
+    *,
+    repo_root: Path,
+    source_run_id: str,
+    database_path: Path,
+    output_dir: Path,
+    model_cache: Path,
+    storage_root: Path,
+    device: str = "cpu",
+) -> list[str]:
+    return [
+        str(repo_root / "scripts" / "run_sentiment_inference.py"),
+        "--source-run-id",
+        source_run_id,
+        "--database",
+        str(database_path),
+        "--output-dir",
+        str(output_dir),
+        "--model-cache",
+        str(model_cache),
+        "--storage-root",
+        str(storage_root),
+        "--allow-external-storage",
+        "--device",
+        device,
+    ]
+
+
 def build_vertical_slice_argv(
     *,
     repo_root: Path,
@@ -630,12 +660,31 @@ def build_tree_shap_argv(
     ]
 
 
+def _parse_news_run_summary(stdout_text: str) -> tuple[str | None, int]:
+    """Extract ``(run_id, new_canonical_article_count)`` from ``run_news_pipeline.py`` stdout."""
+    text = stdout_text.strip()
+    if not text:
+        return None, 0
+    try:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end == -1 or end < start:
+            return None, 0
+        payload = json.loads(text[start : end + 1])
+        run_id = payload.get("run_id")
+        new_count = int(payload.get("new_canonical_article_count") or 0)
+        return (str(run_id) if isinstance(run_id, str) and run_id.startswith("NEWS-") else None), new_count
+    except Exception:
+        return None, 0
+
+
 def _default_refresh_news_handler(
     ctx: JobContext,
     *,
-    runner: Callable[[JobContext, Path, dict[str, bool]], None] | None = None,
+    runner: Callable[[JobContext, Path, dict[str, bool]], Any] | None = None,
+    sentiment_runner: Callable[[JobContext, str, Path], None] | None = None,
 ) -> dict[str, Any]:
-    """Refresh allowed news sources into a staged SQLite DB, verify integrity, atomic swap."""
+    """Refresh allowed news sources into a staged SQLite DB, score new headlines with FinBERT, verify integrity, atomic swap."""
     news_db_raw = os.getenv("PAISA_NEWS_DB")
     if not news_db_raw:
         news_db_path = ctx.runs_root / "news" / "paisa_news_scored.sqlite3"
@@ -650,11 +699,17 @@ def _default_refresh_news_handler(
     if news_db_path.is_file():
         shutil.copy2(news_db_path, staged_db)
 
+    scored_run_ids: list[str] = []
     try:
         enabled_providers = [k for k, v in news_sources.items() if v]
         ctx.log(f"Refreshing news database (sources={sorted(enabled_providers)})...")
+        fetched_runs: list[tuple[str, int]] = []
         if runner is not None:
-            runner(ctx, staged_db, news_sources)
+            runner_result = runner(ctx, staged_db, news_sources)
+            if isinstance(runner_result, list):
+                fetched_runs.extend(runner_result)
+            elif isinstance(runner_result, tuple) and len(runner_result) == 2:
+                fetched_runs.append((str(runner_result[0]), int(runner_result[1])))
         else:
             repo_root = Path(__file__).resolve().parents[3]
             staged_out = ctx.staging_dir / "news_ingestion"
@@ -698,7 +753,10 @@ def _default_refresh_news_handler(
                     storage_root=news_db_path.parent,
                 )
                 argv.append("--allow-partial")
-                _run_fixed_script(ctx, argv)
+                stdout_text = _run_fixed_script(ctx, argv)
+                run_id, new_cnt = _parse_news_run_summary(stdout_text)
+                if run_id is not None:
+                    fetched_runs.append((run_id, new_cnt))
                 ran_any = True
             if news_sources.get("dawn_rss", False):
                 rss_cfg = Path(
@@ -707,7 +765,7 @@ def _default_refresh_news_handler(
                         str(repo_root / "configs" / "news" / "ogdc_sources.example.json"),
                     )
                 )
-                _run_fixed_script(
+                stdout_text = _run_fixed_script(
                     ctx,
                     build_refresh_news_argv(
                         repo_root=repo_root,
@@ -718,9 +776,47 @@ def _default_refresh_news_handler(
                         storage_root=news_db_path.parent,
                     ),
                 )
+                run_id, new_cnt = _parse_news_run_summary(stdout_text)
+                if run_id is not None:
+                    fetched_runs.append((run_id, new_cnt))
                 ran_any = True
             if not ran_any:
                 raise RuntimeError("No news sources are enabled in settings.")
+
+        # Run FinBERT sentiment scoring on newly fetched headlines before atomic DB swap
+        for run_id, new_cnt in fetched_runs:
+            if new_cnt <= 0:
+                ctx.log(f"Skipping FinBERT scoring for {run_id} (0 new canonical headlines).")
+                continue
+            if ctx.is_cancel_requested():
+                raise JobCancelledError(f"Job cancelled before FinBERT scoring for {run_id}.")
+            ctx.log(f"Running FinBERT sentiment inference on {new_cnt} new headline(s) from {run_id}...")
+            if sentiment_runner is not None:
+                sentiment_runner(ctx, run_id, staged_db)
+            else:
+                repo_root = Path(__file__).resolve().parents[3]
+                staged_sent_out = ctx.staging_dir / "sentiment_inference"
+                staged_sent_out.mkdir(parents=True, exist_ok=True)
+                model_cache = Path(
+                    os.getenv(
+                        "PAISA_SENTIMENT_MODEL_CACHE",
+                        str(news_db_path.parent / "sentiment_model_cache"),
+                    )
+                )
+                device = os.getenv("PAISA_SENTIMENT_DEVICE", "cpu").strip().lower() or "cpu"
+                _run_fixed_script(
+                    ctx,
+                    build_sentiment_inference_argv(
+                        repo_root=repo_root,
+                        source_run_id=run_id,
+                        database_path=staged_db,
+                        output_dir=staged_sent_out,
+                        model_cache=model_cache,
+                        storage_root=news_db_path.parent,
+                        device=device,
+                    ),
+                )
+            scored_run_ids.append(run_id)
 
         if ctx.is_cancel_requested():
             raise JobCancelledError("Job cancelled before promoting staged news database.")
@@ -740,7 +836,11 @@ def _default_refresh_news_handler(
     finally:
         staged_db.unlink(missing_ok=True)
     ctx.log("Verified and promoted updated news database.")
-    return {"news_db": news_db_path.name, "sources": news_sources}
+    return {
+        "news_db": news_db_path.name,
+        "sources": news_sources,
+        "scored_run_ids": scored_run_ids,
+    }
 
 
 def _verify_staged_comparison_dir(run_dir: Path) -> None:

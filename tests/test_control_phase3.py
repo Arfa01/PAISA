@@ -28,6 +28,7 @@ from paisa.control.worker import (
     _default_run_comparison_and_shap_handler,
     build_lstm_experiments_argv,
     build_refresh_news_argv,
+    build_sentiment_inference_argv,
     build_tree_shap_argv,
     build_unified_comparison_argv,
     build_vertical_slice_argv,
@@ -455,6 +456,25 @@ def test_all_job_argv_builders_parse_with_real_script_argparse(tmp_path: Path) -
     assert shap_args.run_id == "XAI-20261214-120000-OGDC"
     assert shap_args.no_zip is True
 
+    # 6) run_sentiment_inference.py (FinBERT scoring on new headlines)
+    sent_mod = _load_script_module(
+        repo_root / "scripts" / "run_sentiment_inference.py", "_sent_cli"
+    )
+    sent_argv = build_sentiment_inference_argv(
+        repo_root=repo_root,
+        source_run_id="NEWS-20261215-041441-a6c4ee",
+        database_path=tmp_path / "news.sqlite3",
+        output_dir=tmp_path / "sent_out",
+        model_cache=tmp_path / "model_cache",
+        storage_root=tmp_path,
+        device="cpu",
+    )
+    sent_args = sent_mod.build_parser().parse_args(sent_argv[1:])
+    assert sent_args.source_run_id == "NEWS-20261215-041441-a6c4ee"
+    assert sent_args.database == str(tmp_path / "news.sqlite3")
+    assert sent_args.allow_external_storage is True
+    assert sent_args.device == "cpu"
+
 
 def test_run_fixed_script_includes_stdout_when_stderr_is_empty(tmp_path: Path) -> None:
     from paisa.control.worker import _run_fixed_script
@@ -480,3 +500,72 @@ def test_run_fixed_script_includes_stdout_when_stderr_is_empty(tmp_path: Path) -
     )
     with pytest.raises(RuntimeError, match="empty_window"):
         _run_fixed_script(ctx, [str(failing_script)])
+
+
+def test_refresh_news_runs_finbert_only_when_new_headlines_fetched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = ControlStore(tmp_path / "control.sqlite3")
+    secrets = EncryptedSecretsStore(
+        tmp_path / "secrets.enc", master_key="phase3-master-key-at-least-32-chars"
+    )
+    news_db = tmp_path / "news" / "paisa_news_scored.sqlite3"
+    news_db.parent.mkdir(parents=True)
+    conn = sqlite3.connect(str(news_db))
+    conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT)")
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("PAISA_NEWS_DB", str(news_db))
+
+    scored_calls: list[str] = []
+
+    def runner_with_new(_ctx: JobContext, staged_db: Path, _sources: dict[str, bool]) -> tuple[str, int]:
+        c = sqlite3.connect(str(staged_db))
+        c.execute("INSERT INTO items (title) VALUES ('OGDC announces discovery')")
+        c.commit()
+        c.close()
+        return ("NEWS-20261215-090000-abc123", 1)
+
+    def runner_zero_new(_ctx: JobContext, _staged_db: Path, _sources: dict[str, bool]) -> tuple[str, int]:
+        return ("NEWS-20261215-090500-def456", 0)
+
+    def fake_finbert(_ctx: JobContext, run_id: str, _staged_db: Path) -> None:
+        scored_calls.append(run_id)
+
+    # 1) New headline fetched -> FinBERT scoring runs before atomic swap
+    store.enqueue_job(
+        job_type=JobType.REFRESH_NEWS.value, trigger_source="manual", requested_by="admin"
+    )
+    w1 = JobWorker(
+        store=store,
+        secrets=secrets,
+        runs_root=tmp_path / "runs",
+        handlers={
+            JobType.REFRESH_NEWS: lambda ctx: _default_refresh_news_handler(
+                ctx, runner=runner_with_new, sentiment_runner=fake_finbert
+            )
+        },
+    )
+    res1 = w1.run_once()
+    assert res1 is not None and res1["status"] == "succeeded"
+    assert res1["summary"]["scored_run_ids"] == ["NEWS-20261215-090000-abc123"]
+    assert scored_calls == ["NEWS-20261215-090000-abc123"]
+
+    # 2) Zero new headlines -> FinBERT scoring skipped cleanly
+    store.enqueue_job(
+        job_type=JobType.REFRESH_NEWS.value, trigger_source="manual", requested_by="admin"
+    )
+    w2 = JobWorker(
+        store=store,
+        secrets=secrets,
+        runs_root=tmp_path / "runs",
+        handlers={
+            JobType.REFRESH_NEWS: lambda ctx: _default_refresh_news_handler(
+                ctx, runner=runner_zero_new, sentiment_runner=fake_finbert
+            )
+        },
+    )
+    res2 = w2.run_once()
+    assert res2 is not None and res2["status"] == "succeeded"
+    assert res2["summary"]["scored_run_ids"] == []
+    assert scored_calls == ["NEWS-20261215-090000-abc123"]

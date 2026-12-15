@@ -33,10 +33,13 @@ import subprocess
 import sys
 import time
 from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 from paisa.control.secrets_store import EncryptedSecretsStore
 from paisa.control.store import ControlStore
 
+_PKT_TZ = ZoneInfo("Asia/Karachi")
+_PSX_SETTLED_HOUR_PKT = 16
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SAFE_TICKER_RE = re.compile(r"^[A-Z0-9]{2,12}$")
 _REQUIRED_OHLCV_COLS = ("date", "open", "high", "low", "close", "volume")
@@ -426,11 +429,56 @@ def _has_verified_forecast(ctx: JobContext, ticker: str, latest_date: str) -> bo
     return False
 
 
+def filter_unfinished_intraday_bar(
+    raw_csv: bytes,
+    *,
+    now_utc: datetime | None = None,
+    settled_hour_pkt: int = _PSX_SETTLED_HOUR_PKT,
+) -> tuple[bytes, str | None]:
+    """Drop today's (PKT) unfinished intraday row until ``settled_hour_pkt`` (16:00 PKT).
+
+    Returns ``(filtered_csv_bytes, dropped_iso_date_or_none)``.
+    """
+    current_utc = now_utc if now_utc is not None else datetime.now(timezone.utc)
+    now_pkt = current_utc.astimezone(_PKT_TZ)
+    if now_pkt.hour >= settled_hour_pkt:
+        return raw_csv, None
+
+    today_pkt = now_pkt.strftime("%Y-%m-%d")
+    text = raw_csv.decode("utf-8")
+    reader = csv.DictReader(io.StringIO(text))
+    if reader.fieldnames is None:
+        return raw_csv, None
+    lower_map = {col.strip().lower(): col for col in reader.fieldnames if col}
+    date_col = lower_map.get("date")
+    if date_col is None:
+        return raw_csv, None
+
+    kept_rows: list[dict[str, str]] = []
+    dropped_date: str | None = None
+    for row in reader:
+        row_date = (row.get(date_col) or "").strip()
+        if row_date >= today_pkt:
+            dropped_date = row_date
+            continue
+        kept_rows.append(row)
+
+    if dropped_date is None:
+        return raw_csv, None
+
+    out = io.StringIO()
+    writer = csv.DictWriter(out, fieldnames=reader.fieldnames, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(kept_rows)
+    return out.getvalue().encode("utf-8"), dropped_date
+
+
 def _default_refresh_prices_and_forecast_handler(
     ctx: JobContext,
     *,
     price_fetcher: Callable[[JobContext, str], bytes] | None = None,
     forecast_builder: Callable[[JobContext], dict[str, Any]] | None = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     """Fetch fresh PSX prices to immutable dated snapshots, then rebuild forecast pack."""
     settings = ctx.store.get_settings()
@@ -449,6 +497,11 @@ def _default_refresh_prices_and_forecast_handler(
             raise JobCancelledError(f"Job cancelled before fetching prices for {sym}.")
         ctx.log(f"Fetching latest daily prices for {sym}...")
         raw_csv = fetcher(ctx, sym)
+        raw_csv, dropped_intraday = filter_unfinished_intraday_bar(raw_csv, now_utc=now_utc)
+        if dropped_intraday is not None:
+            ctx.log(
+                f"Dropped unfinished intraday bar for {sym} ({dropped_intraday}) before 16:00 PKT."
+            )
         latest_date, _ = validate_price_csv_bytes(raw_csv)
         previous = latest_live_price_snapshot(ctx.runs_root, sym)
         snap = None

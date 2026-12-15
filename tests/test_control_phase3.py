@@ -569,3 +569,138 @@ def test_refresh_news_runs_finbert_only_when_new_headlines_fetched(
     assert res2 is not None and res2["status"] == "succeeded"
     assert res2["summary"]["scored_run_ids"] == []
     assert scored_calls == ["NEWS-20261215-090000-abc123"]
+
+
+def test_unfinished_intraday_bar_dropped_before_1600_pkt_and_kept_after(tmp_path: Path) -> None:
+    store = ControlStore(tmp_path / "control.sqlite3")
+    secrets = EncryptedSecretsStore(
+        tmp_path / "secrets.enc", master_key="phase3-master-key-at-least-32-chars"
+    )
+    runs_root = tmp_path / "runs"
+
+    # Log a live forecast targeting 2026-12-14 (as_of 2026-12-11)
+    store.record_prediction(
+        {
+            "forecast_id": "FCT-20261211-163000-OGDC",
+            "ticker": "OGDC",
+            "generated_at": "2026-12-11T11:30:00+00:00",
+            "latest_data_date": "2026-12-11",
+            "estimated_next_session_date": "2026-12-14",
+            "selected_model": {"variant_id": "M-005"},
+            "prediction": {
+                "class_probabilities": {"up": 0.61, "down": 0.39},
+                "predicted_direction": "up",
+            },
+        }
+    )
+
+    csv_with_intraday = (
+        b"date,ticker,open,high,low,close,volume\n"
+        b"2026-12-10,OGDC,148,150,147,149.0,100000\n"
+        b"2026-12-11,OGDC,149,151,148,150.0,120000\n"
+        b"2026-12-14,OGDC,150,152,149,151.5,50000\n"
+    )
+
+    def _make_verified_forecast(
+        forecast_id: str, latest_date: str, next_date: str, prob_up: float
+    ) -> dict[str, Any]:
+        from paisa.experiments.selected_forecast import ARTIFACT_TYPE
+
+        pack = runs_root / "forecasts" / forecast_id
+        pack.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "forecast_id": forecast_id,
+            "ticker": "OGDC",
+            "latest_data_date": latest_date,
+            "estimated_next_session_date": next_date,
+            "generated_at": "2026-12-14T11:30:00+00:00",
+            "selected_model": {"variant_id": "M-005"},
+            "prediction": {
+                "predicted_direction": "up",
+                "class_probabilities": {"up": prob_up, "down": round(1.0 - prob_up, 4)},
+            },
+            "parity_check": {"passed": True},
+        }
+        (pack / "forecast.json").write_text(json.dumps(payload), encoding="utf-8")
+        (pack / "artifact_manifest.json").write_text(
+            json.dumps(
+                {
+                    "artifact_type": ARTIFACT_TYPE,
+                    "status": "PASS",
+                    "forecast_id": forecast_id,
+                    "inventory": {
+                        "files": [
+                            {
+                                "path": "forecast.json",
+                                "sha256": hashlib.sha256(
+                                    (pack / "forecast.json").read_bytes()
+                                ).hexdigest(),
+                            }
+                        ]
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        return payload
+
+    # 1) At 15:00 PKT (10:00 UTC) on 2026-12-14 -> 2026-12-14 intraday bar MUST be dropped!
+    store.enqueue_job(
+        job_type=JobType.REFRESH_PRICES_AND_FORECAST.value,
+        trigger_source="manual",
+        requested_by="admin",
+        params={"ticker": "OGDC"},
+    )
+    w_early = JobWorker(
+        store=store,
+        secrets=secrets,
+        runs_root=runs_root,
+        handlers={
+            JobType.REFRESH_PRICES_AND_FORECAST: lambda ctx: _default_refresh_prices_and_forecast_handler(
+                ctx,
+                price_fetcher=lambda _c, _t: csv_with_intraday,
+                forecast_builder=lambda _c: _make_verified_forecast(
+                    "FCT-20261214-100000-OGDC", "2026-12-11", "2026-12-14", 0.61
+                ),
+                now_utc=_utc(2026, 12, 14, 10, 0),  # 15:00 PKT
+            )
+        },
+    )
+    res_early = w_early.run_once()
+    assert res_early is not None and res_early["status"] == "succeeded"
+    assert res_early["summary"]["snapshots"][0]["latest_data_date"] == "2026-12-11"
+    assert not (runs_root / "live_prices" / "OGDC" / "2026-12-14.csv").exists()
+    hist_early = store.prediction_history("OGDC")
+    assert all(row["actual_direction"] is None for row in hist_early)
+
+    # 2) At 16:30 PKT (11:30 UTC) on 2026-12-14 -> 2026-12-14 settled bar IS kept & scored!
+    store.enqueue_job(
+        job_type=JobType.REFRESH_PRICES_AND_FORECAST.value,
+        trigger_source="scheduled",
+        requested_by="scheduler",
+        params={"ticker": "OGDC"},
+    )
+    w_settled = JobWorker(
+        store=store,
+        secrets=secrets,
+        runs_root=runs_root,
+        handlers={
+            JobType.REFRESH_PRICES_AND_FORECAST: lambda ctx: _default_refresh_prices_and_forecast_handler(
+                ctx,
+                price_fetcher=lambda _c, _t: csv_with_intraday,
+                forecast_builder=lambda _c: _make_verified_forecast(
+                    "FCT-20261214-163000-OGDC", "2026-12-14", "2026-12-15", 0.55
+                ),
+                now_utc=_utc(2026, 12, 14, 11, 30),  # 16:30 PKT
+            )
+        },
+    )
+    res_settled = w_settled.run_once()
+    assert res_settled is not None and res_settled["status"] == "succeeded"
+    assert res_settled["summary"]["snapshots"][0]["latest_data_date"] == "2026-12-14"
+    assert (runs_root / "live_prices" / "OGDC" / "2026-12-14.csv").is_file()
+    hist_settled = store.prediction_history("OGDC")
+    scored = [row for row in hist_settled if row["actual_direction"] is not None]
+    assert len(scored) == 1
+    assert scored[0]["actual_direction"] == "up"
+    assert scored[0]["predicted_direction"] == "up"

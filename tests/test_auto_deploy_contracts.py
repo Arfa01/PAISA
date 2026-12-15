@@ -1,4 +1,4 @@
-"""Contract tests for PAISA auto-deploy workflow, compose override, and Windows updater."""
+"""Contract tests for PAISA auto-deploy workflow, prod compose copy, and Windows updater."""
 
 from __future__ import annotations
 
@@ -29,6 +29,7 @@ def test_publish_images_workflow_security_and_triggers() -> None:
     publish = doc["jobs"]["publish"]
     assert publish["permissions"] == {"contents": "read", "packages": "write"}
     assert "conclusion == 'success'" in publish["if"]
+    assert publish["env"]["VITE_BASE_PATH"] == "/research/"
 
     # Every GitHub Action must be pinned to a 40-char commit SHA
     uses_refs = [step["uses"] for step in publish["steps"] if "uses" in step]
@@ -40,8 +41,8 @@ def test_publish_images_workflow_security_and_triggers() -> None:
     assert 'build_and_audit "api" "deploy/Dockerfile.api"' in text
     assert 'build_and_audit "worker" "deploy/Dockerfile.worker"' in text
     assert 'build_and_audit "web" "deploy/Dockerfile.frontend"' in text
-    assert "--tag \"${image_base}:${sha}\"" in text
-    assert "--tag \"${image_base}:latest\"" in text
+    assert '--tag "${image_base}:${sha}"' in text
+    assert '--tag "${image_base}:latest"' in text
     assert "org.opencontainers.image.revision=${sha}" in text
     assert "--password-stdin" in text
 
@@ -70,21 +71,37 @@ def test_dockerignore_excludes_secrets_data_and_models() -> None:
     assert not missing, f".dockerignore missing required exclusions: {sorted(missing)}"
 
 
-def test_ghcr_compose_override_defines_all_three_services() -> None:
-    doc = yaml.safe_load((REPO_ROOT / "deploy" / "docker-compose.ghcr.yml").read_text(encoding="utf-8"))
-    services = doc["services"]
-    assert set(services) == {"paisa-api", "paisa-worker", "paisa-web"}
+def test_prod_and_ghcr_compose_files_match_server_stack_without_secrets() -> None:
+    prod_text = (REPO_ROOT / "deploy" / "docker-compose.prod.yml").read_text(encoding="utf-8")
+    assert "<REDACTED>" not in prod_text
+    prod = yaml.safe_load(prod_text)
+    assert set(prod["services"]) == {"paisa-api", "paisa-worker", "paisa-web", "cloudflared"}
+    assert prod["services"]["paisa-web"]["ports"] == ["127.0.0.1:8089:8080"]
+    assert prod["services"]["paisa-web"]["environment"]["PAISA_BASE_PATH"] == "${PAISA_BASE_PATH:-/research}"
+    assert prod["services"]["paisa-api"]["environment"]["PAISA_SECRETS_FILE"] == "/state/secrets.enc"
+
+    ghcr = yaml.safe_load((REPO_ROOT / "deploy" / "docker-compose.ghcr.yml").read_text(encoding="utf-8"))
+    assert set(ghcr["services"]) == {"paisa-api", "paisa-worker", "paisa-web"}
+    assert "cloudflared" not in ghcr["services"]
     for svc in ("paisa-api", "paisa-worker", "paisa-web"):
-        img = services[svc]["image"]
+        img = ghcr["services"][svc]["image"]
         assert "ghcr.io" in img
         assert svc in img
         assert "PAISA_IMAGE_TAG" in img
 
 
-def test_windows_updater_safety_invariants() -> None:
+def test_windows_updater_matches_prod_stack_and_safety_invariants() -> None:
     script = (REPO_ROOT / "deploy" / "update-paisa.ps1").read_text(encoding="utf-8")
     assert r"C:\Projects\PAISA-Deploy" in script
+    assert '$ProjectName = "paisa-prod"' in script
+    assert '$ComposeFile = "docker-compose.prod.yml"' in script
+    assert '$WebLoopbackUrl = "http://127.0.0.1:8089"' in script
+    assert '$BasePath = "/research"' in script
     assert "--no-build" in script
+    assert "--no-deps" in script
+    assert "Get-ActiveDashboardJob" in script
+    assert "status IN ('running', 'queued')" in script
+    assert "Test-HttpPageOk" in script
     assert "Rolling back PAISA services" in script
     assert "deployed_image_tag.txt" in script
     assert "/health" in script

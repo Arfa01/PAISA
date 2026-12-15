@@ -32,7 +32,7 @@ jobs:
       packages: write
     env:
       REGISTRY: ghcr.io
-      VITE_BASE_PATH: /admindashboard/
+      VITE_BASE_PATH: /research/
     steps:
       - name: Resolve target commit SHA
         id: target

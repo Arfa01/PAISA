@@ -3,33 +3,45 @@
     Safe, pull-only PAISA updater for Windows Task Scheduler (C:\Projects\PAISA-Deploy).
 
 .DESCRIPTION
-    Pulls prebuilt GHCR images for paisa-api, paisa-worker, and paisa-web, deploys
-    the exact commit SHA atomically via Docker Compose (--no-build), runs internal
-    health checks (no host ports required), and automatically rolls back to the
-    previously deployed commit SHA if any check fails.
+    Matches the existing production Compose stack (project "paisa-prod" using
+    docker-compose.prod.yml in C:\Projects\PAISA-Deploy, containers paisa-prod-paisa-*-1).
+    Pulls prebuilt GHCR images for paisa-api, paisa-worker, and paisa-web, skips when
+    any dashboard job is running or queued, deploys the exact commit SHA atomically via
+    Docker Compose (--no-build --no-deps), health-checks /health plus served pages
+    (/ and /research/), and automatically rolls back to the previous SHA on failure.
 
     Safety invariants:
     - Pulls images only; never builds on the server.
-    - Scoped strictly to Compose project "paisa" and services paisa-api, paisa-worker, paisa-web.
-    - Never touches other containers (including cloudflared or unrelated stacks).
+    - Scoped strictly to Compose project "paisa-prod" and services paisa-api, paisa-worker, paisa-web.
+    - Uses --no-deps and never updates, recreates, or restarts cloudflared or any other container.
+    - Skips deployment while a control-panel job is running or queued in /state/control.sqlite3.
     - Never runs any prune command and never restarts Docker or WSL.
     - Never prints or logs secrets from .env.
 
 .PARAMETER DeployDir
-    Deployment directory containing docker-compose.yml, deploy/docker-compose.ghcr.yml, and .env.
+    Deployment directory containing docker-compose.prod.yml, deploy/docker-compose.ghcr.yml, and .env.
     Defaults to C:\Projects\PAISA-Deploy.
 
 .PARAMETER ProjectName
-    Docker Compose project name. Defaults to "paisa".
+    Docker Compose project name. Defaults to "paisa-prod" (must match the live stack).
+
+.PARAMETER ComposeFile
+    Base production compose filename inside DeployDir. Defaults to "docker-compose.prod.yml".
 
 .PARAMETER TargetTag
     Image tag to check/pull initially. Defaults to "latest".
+
+.PARAMETER WebLoopbackUrl
+    Loopback URL where paisa-web is published. Defaults to "http://127.0.0.1:8089".
+
+.PARAMETER BasePath
+    Served dashboard base path. Defaults to "/research".
 
 .PARAMETER UseGpu
     Include docker-compose.gpu.yml when starting services.
 
 .PARAMETER HealthTimeoutSeconds
-    Maximum seconds to wait for paisa-api, paisa-web, and paisa-worker health checks.
+    Maximum seconds to wait for container, API, and served-page health checks.
 
 .PARAMETER DryRun
     Log planned actions without pulling or modifying running containers.
@@ -37,8 +49,11 @@
 [CmdletBinding()]
 param(
     [string]$DeployDir = "C:\Projects\PAISA-Deploy",
-    [string]$ProjectName = "paisa",
+    [string]$ProjectName = "paisa-prod",
+    [string]$ComposeFile = "docker-compose.prod.yml",
     [string]$TargetTag = "latest",
+    [string]$WebLoopbackUrl = "http://127.0.0.1:8089",
+    [string]$BasePath = "/research",
     [switch]$UseGpu,
     [int]$HealthTimeoutSeconds = 90,
     [switch]$DryRun
@@ -85,12 +100,15 @@ function Get-EnvFileValue {
 }
 
 function Get-ComposeBaseArgs {
+    param([switch]$BaseOnly)
     $args = @(
         "compose",
         "-p", $ProjectName,
-        "-f", (Join-Path $DeployDir "docker-compose.yml"),
-        "-f", (Join-Path $DeployDir "deploy\docker-compose.ghcr.yml")
+        "-f", (Join-Path $DeployDir $ComposeFile)
     )
+    if (-not $BaseOnly) {
+        $args += @("-f", (Join-Path $DeployDir "deploy\docker-compose.ghcr.yml"))
+    }
     if ($UseGpu) {
         $gpuFile = Join-Path $DeployDir "docker-compose.gpu.yml"
         if (-not (Test-Path $gpuFile)) {
@@ -127,10 +145,9 @@ function Invoke-Docker {
 }
 
 function Get-RunningApiRevision {
-    $composeFile = Join-Path $DeployDir "docker-compose.yml"
-    $ghcrFile = Join-Path $DeployDir "deploy\docker-compose.ghcr.yml"
-    if (-not (Test-Path $composeFile) -or -not (Test-Path $ghcrFile)) { return $null }
-    $baseArgs = Get-ComposeBaseArgs
+    $prodPath = Join-Path $DeployDir $ComposeFile
+    if (-not (Test-Path $prodPath)) { return $null }
+    $baseArgs = Get-ComposeBaseArgs -BaseOnly
     $psRes = Invoke-DockerCapture -Arguments ($baseArgs + @("ps", "-q", "paisa-api"))
     $cid = ($psRes.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
     if ($psRes.ExitCode -ne 0 -or -not $cid) { return $null }
@@ -150,10 +167,61 @@ function Get-ImageRevision {
     return $null
 }
 
+function Get-ActiveDashboardJob {
+    $prodPath = Join-Path $DeployDir $ComposeFile
+    if (-not (Test-Path $prodPath)) { return $null }
+    $baseArgs = Get-ComposeBaseArgs -BaseOnly
+    $psRes = Invoke-DockerCapture -Arguments ($baseArgs + @("ps", "-q", "paisa-api"))
+    $cid = ($psRes.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
+    if ($psRes.ExitCode -ne 0 -or -not $cid) { return $null }
+
+    $py = "import os, sqlite3, sys; p = os.getenv('PAISA_CONTROL_DB', '/state/control.sqlite3'); " +
+          "sys.exit(0) if not os.path.exists(p) else None; " +
+          "conn = sqlite3.connect('file:' + p + '?mode=ro', uri=True, timeout=5); " +
+          "row = conn.execute(""SELECT job_id, job_type, status FROM jobs WHERE status IN ('running', 'queued') LIMIT 1"").fetchone(); " +
+          "print(f'{row[0]} ({row[1]}: {row[2]})') if row else None; " +
+          "sys.exit(42 if row else 0)"
+    $res = Invoke-DockerCapture -Arguments ($baseArgs + @("exec", "-T", "paisa-api", "python", "-c", $py))
+    if ($res.ExitCode -eq 42) {
+        return $res.Output
+    }
+    return $null
+}
+
+function Test-HttpPageOk {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [int[]]$AllowedStatusCodes = @(200)
+    )
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($Url)
+        $req.Method = "GET"
+        $req.Timeout = 5000
+        $req.AllowAutoRedirect = $false
+        $resp = $req.GetResponse()
+        try {
+            $code = [int]$resp.StatusCode
+            return ($AllowedStatusCodes -contains $code)
+        } finally {
+            $resp.Close()
+        }
+    } catch [System.Net.WebException] {
+        if ($_.Exception.Response) {
+            $code = [int]$_.Exception.Response.StatusCode
+            return ($AllowedStatusCodes -contains $code)
+        }
+        return $false
+    } catch {
+        return $false
+    }
+}
+
 function Test-PaisaStackHealthy {
     param([int]$TimeoutSeconds = 90)
-    $baseArgs = Get-ComposeBaseArgs
+    $baseArgs = Get-ComposeBaseArgs -BaseOnly
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $rootUrl = $WebLoopbackUrl.TrimEnd("/") + "/"
+    $researchUrl = $WebLoopbackUrl.TrimEnd("/") + "/" + $BasePath.Trim("/") + "/"
 
     while ((Get-Date) -lt $deadline) {
         try {
@@ -174,7 +242,7 @@ function Test-PaisaStackHealthy {
                 continue
             }
 
-            # 2) Check API /health inside paisa-api container (works with zero host ports)
+            # 2) Check API /health inside paisa-api container
             $apiRes = Invoke-DockerCapture -Arguments ($baseArgs + @(
                 "exec", "-T", "paisa-api",
                 "python", "-c",
@@ -185,12 +253,22 @@ function Test-PaisaStackHealthy {
                 continue
             }
 
-            # 3) Check Caddy reverse proxy /health inside paisa-web container
+            # 3) Check Caddy /health inside paisa-web container
             $webRes = Invoke-DockerCapture -Arguments ($baseArgs + @(
                 "exec", "-T", "paisa-web",
                 "wget", "-q", "-T", "5", "-O", "/dev/null", "http://127.0.0.1:8080/health"
             ))
             if ($webRes.ExitCode -ne 0) {
+                Start-Sleep -Seconds 3
+                continue
+            }
+
+            # 4) Check served pages on loopback: / (200 or 302 redirect) and /research/ (200)
+            if (-not (Test-HttpPageOk -Url $rootUrl -AllowedStatusCodes @(200, 301, 302, 307, 308))) {
+                Start-Sleep -Seconds 3
+                continue
+            }
+            if (-not (Test-HttpPageOk -Url $researchUrl -AllowedStatusCodes @(200))) {
                 Start-Sleep -Seconds 3
                 continue
             }
@@ -211,8 +289,8 @@ function Deploy-PinnedTag {
         $env:PAISA_IMAGE_TAG = $ImageTag
         Write-Log "Pulling PAISA images for tag '$ImageTag'..."
         Invoke-Docker -Arguments ($baseArgs + @("pull") + $AppServices) | Out-Null
-        Write-Log "Updating PAISA services (--no-build) to tag '$ImageTag'..."
-        Invoke-Docker -Arguments ($baseArgs + @("up", "-d", "--no-build") + $AppServices) | Out-Null
+        Write-Log "Updating PAISA services (--no-build --no-deps) to tag '$ImageTag'..."
+        Invoke-Docker -Arguments ($baseArgs + @("up", "-d", "--no-build", "--no-deps") + $AppServices) | Out-Null
     } finally {
         if ($null -eq $prevEnv) {
             Remove-Item Env:\PAISA_IMAGE_TAG -ErrorAction SilentlyContinue
@@ -250,6 +328,13 @@ try {
         throw "PAISA_REPO_OWNER is missing in $envPath."
     }
 
+    # Skip cleanly if a dashboard control-panel job is currently running or queued
+    $activeJob = Get-ActiveDashboardJob
+    if ($activeJob) {
+        Write-Log "Skipping update because dashboard job is active: $activeJob" "WARN"
+        exit 0
+    }
+
     $previousTag = $null
     if (Test-Path $DeployedTagFile) {
         $saved = (Get-Content -Path $DeployedTagFile -Raw -Encoding UTF8).Trim()
@@ -259,10 +344,10 @@ try {
         $previousTag = Get-RunningApiRevision
     }
     $prevLabel = if ($previousTag) { $previousTag } else { "none" }
-    Write-Log "Starting PAISA update check (deployDir=$DeployDir, project=$ProjectName, previousTag=$prevLabel)."
+    Write-Log "Starting PAISA update check (deployDir=$DeployDir, project=$ProjectName, compose=$ComposeFile, previousTag=$prevLabel)."
 
     if ($DryRun) {
-        Write-Log "[DryRun] Would pull $registry/$owner/paisa-{api,worker,web}:$TargetTag and update $ProjectName if revision changed."
+        Write-Log "[DryRun] Would pull $registry/$owner/paisa-{api,worker,web}:$TargetTag and update $ProjectName (--no-build --no-deps) if revision changed."
         exit 0
     }
 
@@ -296,10 +381,17 @@ try {
         Write-Log "Running revision matches $candidateSha but health check failed; re-applying $deployTag." "WARN"
     }
 
-    # 4) Deploy pinned SHA atomically across api, worker, web (never builds, never touches other containers)
+    # Re-check active jobs right before restarting containers
+    $activeJob = Get-ActiveDashboardJob
+    if ($activeJob) {
+        Write-Log "Skipping container swap because dashboard job started during pull: $activeJob" "WARN"
+        exit 0
+    }
+
+    # 4) Deploy pinned SHA atomically across api, worker, web (never touches cloudflared)
     try {
         Deploy-PinnedTag -ImageTag $deployTag
-        Write-Log "Waiting up to ${HealthTimeoutSeconds}s for PAISA health checks..."
+        Write-Log "Waiting up to ${HealthTimeoutSeconds}s for PAISA health checks (/health, /, $BasePath/)..."
         $healthy = Test-PaisaStackHealthy -TimeoutSeconds $HealthTimeoutSeconds
         if (-not $healthy) {
             throw "PAISA stack failed health checks within ${HealthTimeoutSeconds}s after deploying '$deployTag'."
@@ -326,7 +418,7 @@ try {
                 Write-Log "Rollback to '$previousTag' threw an error: $($_.Exception.Message)" "ERROR"
             }
         } else {
-            Write-Log "No distinct previous tag available for rollback." "WARN"
+            Write-Log "No distinct previous GHCR tag available for rollback; manual recovery with docker-compose.prod.yml may be needed." "WARN"
         }
         exit 1
     }

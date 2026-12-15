@@ -1,0 +1,80 @@
+# Image-only production Docker Compose for PAISA (C:\Projects\PAISA-Deploy).
+# Compose project name on server: paisa-prod (containers: paisa-prod-paisa-*-1).
+# Binds strictly to 127.0.0.1:8089 for the existing Windows Cloudflared tunnel
+# (public hostname: paisa.waqasuh.dev, path: /research -> http://127.0.0.1:8089).
+# Zero source code on server; paisa-api mounts /runs, /v0, /news strictly read-only.
+# Secrets live ONLY in C:\Projects\PAISA-Deploy\.env and /state/secrets.enc (never in git).
+
+services:
+  paisa-api:
+    image: paisa-api:research
+    restart: unless-stopped
+    environment:
+      PAISA_AUTH_ENABLED: "${PAISA_AUTH_ENABLED:-true}"
+      PAISA_COOKIE_SECURE: "${PAISA_COOKIE_SECURE:-true}"
+      PAISA_COOKIE_PATH: "${PAISA_COOKIE_PATH:-/}"
+      PAISA_TRUST_PROXY: "${PAISA_TRUST_PROXY:-true}"
+      PAISA_ADMIN_USERNAME: "${PAISA_ADMIN_USERNAME:-admin}"
+      PAISA_ADMIN_PASSWORD_HASH: "${PAISA_ADMIN_PASSWORD_HASH:?Set PAISA_ADMIN_PASSWORD_HASH in .env}"
+      PAISA_SESSION_SECRET: "${PAISA_SESSION_SECRET:?Set PAISA_SESSION_SECRET in .env}"
+      PAISA_SECRETS_MASTER_KEY: "${PAISA_SECRETS_MASTER_KEY:?Set PAISA_SECRETS_MASTER_KEY in .env}"
+      PAISA_CONTROL_DB: "/state/control.sqlite3"
+      PAISA_SECRETS_FILE: "/state/secrets.enc"
+      PAISA_DATA_DIR: "/v0/data"
+      PAISA_MODEL_DIR: "/v0/models"
+      PAISA_NEWS_DB: "/news/paisa_news_scored.sqlite3"
+      PAISA_VERTICAL_SLICE_ROOT: "/runs/vertical_slice"
+      PAISA_MODEL_TRAINING_ROOT: "/runs/model_training"
+      PAISA_DEFAULT_VERTICAL_SLICE_RUN_ID: "VSL-20261211-114015-009596-nogit"
+      PAISA_UNIFIED_COMPARISON_ROOT: "/runs/model_comparisons"
+      PAISA_DEFAULT_UNIFIED_COMPARISON_RUN_ID: "CMP-20261212-123934-OGDC-pypsx"
+      PAISA_EXPLAINABILITY_ROOT: "/runs/explainability"
+      PAISA_EXPERIMENT_COMPARISONS_ROOT: "/runs/experiment_comparisons"
+      PAISA_FORECAST_ROOT: "/runs/forecasts"
+    volumes:
+      - "./runs:/runs:ro"
+      - "./v0:/v0:ro"
+      - "./news:/news:ro"
+      - "./state:/state:rw"
+
+  paisa-worker:
+    image: paisa-worker:research
+    restart: unless-stopped
+    command: ["python", "scripts/run_control_worker.py", "--runs-root", "/runs", "--poll-seconds", "2"]
+    environment:
+      PAISA_SECRETS_MASTER_KEY: "${PAISA_SECRETS_MASTER_KEY:?Set PAISA_SECRETS_MASTER_KEY in .env}"
+      PAISA_CONTROL_DB: "/state/control.sqlite3"
+      PAISA_SECRETS_FILE: "/state/secrets.enc"
+      PAISA_NEWS_DB: "/news/paisa_news_scored.sqlite3"
+      PAISA_UNIFIED_COMPARISON_ROOT: "/runs/model_comparisons"
+      PAISA_DEFAULT_UNIFIED_COMPARISON_RUN_ID: "CMP-20261212-123934-OGDC-pypsx"
+      PAISA_MODEL_TRAINING_ROOT: "/runs/model_training"
+      PAISA_EXPERIMENT_SOURCE_DIR: "/runs/sentiment_experiment"
+      PYPSX_API_KEY_ID: "${PYPSX_API_KEY_ID:-}"
+      PYPSX_API_SECRET_KEY: "${PYPSX_API_SECRET_KEY:-}"
+    volumes:
+      - "./runs:/runs:rw"
+      - "./v0:/v0:ro"
+      - "./news:/news:rw"
+      - "./state:/state:rw"
+    depends_on:
+      - paisa-api
+
+  paisa-web:
+    image: paisa-web:research
+    restart: unless-stopped
+    environment:
+      PAISA_BASE_PATH: "${PAISA_BASE_PATH:-/}"
+    ports:
+      - "127.0.0.1:8089:8080"
+    depends_on:
+      - paisa-api
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:?Set CLOUDFLARE_TUNNEL_TOKEN in .env}"
+    depends_on:
+      - paisa-web

@@ -1,0 +1,16 @@
+# GHCR image override for pull-only deployment on C:\Projects\PAISA-Deploy.
+# Layered on top of docker-compose.prod.yml under Compose project "paisa-prod":
+#   docker compose -p paisa-prod -f docker-compose.prod.yml -f deploy/docker-compose.ghcr.yml pull paisa-api paisa-worker paisa-web
+#   docker compose -p paisa-prod -f docker-compose.prod.yml -f deploy/docker-compose.ghcr.yml up -d --no-build --no-deps paisa-api paisa-worker paisa-web
+#
+# Never overrides or restarts cloudflared.
+# Requires PAISA_REPO_OWNER in .env (lowercase GitHub owner/org).
+# PAISA_IMAGE_TAG defaults to "latest" and is pinned to the resolved commit SHA by update-paisa.ps1.
+
+services:
+  paisa-api:
+    image: "${PAISA_REGISTRY:-ghcr.io}/${PAISA_REPO_OWNER:?Set PAISA_REPO_OWNER in .env}/paisa-api:${PAISA_IMAGE_TAG:-latest}"
+  paisa-worker:
+    image: "${PAISA_REGISTRY:-ghcr.io}/${PAISA_REPO_OWNER:?Set PAISA_REPO_OWNER in .env}/paisa-worker:${PAISA_IMAGE_TAG:-latest}"
+  paisa-web:
+    image: "${PAISA_REGISTRY:-ghcr.io}/${PAISA_REPO_OWNER:?Set PAISA_REPO_OWNER in .env}/paisa-web:${PAISA_IMAGE_TAG:-latest}"

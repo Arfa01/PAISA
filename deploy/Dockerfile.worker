@@ -8,12 +8,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements.txt requirements-core.txt requirements-ml.txt requirements-backtesting.txt requirements-dev.txt requirements-explainability.txt requirements-lstm.txt ./
-RUN pip install --no-cache-dir \
+RUN pip install --no-cache-dir --default-timeout=120 --retries=5 \
     -r requirements-core.txt \
     -r requirements-ml.txt \
     -r requirements-backtesting.txt \
     -r requirements-explainability.txt \
     -r requirements-lstm.txt
+
+COPY requirements-sentiment.txt ./
+RUN pip install --no-cache-dir --default-timeout=120 --retries=5 \
+        --index-url https://download.pytorch.org/whl/cpu torch==2.10.0 && \
+    grep -v '^torch==' requirements-sentiment.txt > /tmp/req-sentiment-notorch.txt && \
+    pip install --no-cache-dir --default-timeout=120 --retries=5 \
+        -r /tmp/req-sentiment-notorch.txt && \
+    rm -f /tmp/req-sentiment-notorch.txt
 
 COPY src ./src
 COPY scripts ./scripts

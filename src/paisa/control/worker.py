@@ -31,6 +31,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
@@ -606,6 +607,7 @@ def build_sentiment_inference_argv(
         "--storage-root",
         str(storage_root),
         "--allow-external-storage",
+        "--allow-partial",
         "--device",
         device,
     ]
@@ -848,8 +850,6 @@ def _default_refresh_news_handler(
                 sentiment_runner(ctx, run_id, staged_db)
             else:
                 repo_root = Path(__file__).resolve().parents[3]
-                staged_sent_out = ctx.staging_dir / "sentiment_inference"
-                staged_sent_out.mkdir(parents=True, exist_ok=True)
                 model_cache = Path(
                     os.getenv(
                         "PAISA_SENTIMENT_MODEL_CACHE",
@@ -857,18 +857,19 @@ def _default_refresh_news_handler(
                     )
                 )
                 device = os.getenv("PAISA_SENTIMENT_DEVICE", "cpu").strip().lower() or "cpu"
-                _run_fixed_script(
-                    ctx,
-                    build_sentiment_inference_argv(
-                        repo_root=repo_root,
-                        source_run_id=run_id,
-                        database_path=staged_db,
-                        output_dir=staged_sent_out,
-                        model_cache=model_cache,
-                        storage_root=news_db_path.parent,
-                        device=device,
-                    ),
-                )
+                with tempfile.TemporaryDirectory(prefix="paisa-sent-out-") as tmp_sent_dir:
+                    _run_fixed_script(
+                        ctx,
+                        build_sentiment_inference_argv(
+                            repo_root=repo_root,
+                            source_run_id=run_id,
+                            database_path=staged_db,
+                            output_dir=Path(tmp_sent_dir),
+                            model_cache=model_cache,
+                            storage_root=news_db_path.parent,
+                            device=device,
+                        ),
+                    )
             scored_run_ids.append(run_id)
 
         if ctx.is_cancel_requested():

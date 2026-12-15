@@ -49,6 +49,8 @@ services:
       PAISA_UNIFIED_COMPARISON_ROOT: "/runs/model_comparisons"
       PAISA_MODEL_TRAINING_ROOT: "/runs/model_training"
       PAISA_EXPERIMENT_SOURCE_DIR: "${PAISA_EXPERIMENT_SOURCE_DIR:-/runs/sentiment_experiment}"
+      PAISA_SENTIMENT_MODEL_CACHE: "/model-cache"
+      HF_HOME: "/model-cache/hf"
       PYPSX_API_KEY_ID: "${PYPSX_API_KEY_ID:-}"
       PYPSX_API_SECRET_KEY: "${PYPSX_API_SECRET_KEY:-}"
     volumes:
@@ -56,6 +58,7 @@ services:
       - "${PAISA_V0_DIR:?Set PAISA_V0_DIR in .env}:/v0:ro"
       - "${PAISA_NEWS_DIR:?Set PAISA_NEWS_DIR in .env}:/news:rw"
       - "${PAISA_STATE_DIR:-./state}:/state:rw"
+      - "paisa-model-cache:/model-cache:rw"
     depends_on:
       - paisa-api
 
@@ -80,3 +83,6 @@ services:
       TUNNEL_TOKEN: "${CLOUDFLARE_TUNNEL_TOKEN:-}"
     depends_on:
       - paisa-web
+
+volumes:
+  paisa-model-cache:

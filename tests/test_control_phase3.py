@@ -148,13 +148,31 @@ def test_refresh_prices_and_forecast_handler_end_to_end(tmp_path: Path) -> None:
             "latest_data_date": "2026-12-14",
             "estimated_next_session_date": "2026-12-15",
             "generated_at": "2026-12-14T11:35:00+00:00",
-            "selected_model": {"variant_id": "M-005"},
-            "prediction": {"predicted_direction": "up", "class_probabilities": {"up": 0.7}},
-            "parity_check": {"passed": True},
+            "selected_model": {
+                "variant_id": "M-005",
+                "registered_model_id": "M-005-lstm-registered",
+                "training_run_id": "LSTM-20261212-122616-OGDC-pypsx",
+                "algorithm": "lstm",
+            },
+            "prediction": {
+                "target": "next_trading_day_direction",
+                "predicted_class": 1,
+                "predicted_direction": "up",
+                "confidence": 0.7,
+                "class_probabilities": {"up": 0.7, "down": 0.3},
+            },
+            "parity_check": {
+                "passed": True,
+                "max_abs_diff": 0.0,
+                "tolerance": 1e-5,
+                "reproduced_probability_up": 0.7,
+                "stored_probability_up": 0.7,
+            },
         }
         (pack / "forecast.json").write_text(json.dumps(payload), encoding="utf-8")
         (pack / "artifact_manifest.json").write_text(json.dumps({
             "artifact_type": ARTIFACT_TYPE, "status": "PASS", "forecast_id": forecast_id,
+            "ticker": "OGDC", "selected_variant_id": "M-005",
             "inventory": {"files": [
                 {"path": "forecast.json", "sha256": hashlib.sha256((pack / "forecast.json").read_bytes()).hexdigest()},
             ]},
@@ -614,12 +632,26 @@ def test_unfinished_intraday_bar_dropped_before_1600_pkt_and_kept_after(tmp_path
             "latest_data_date": latest_date,
             "estimated_next_session_date": next_date,
             "generated_at": "2026-12-14T11:30:00+00:00",
-            "selected_model": {"variant_id": "M-005"},
-            "prediction": {
-                "predicted_direction": "up",
-                "class_probabilities": {"up": prob_up, "down": round(1.0 - prob_up, 4)},
+            "selected_model": {
+                "variant_id": "M-005",
+                "registered_model_id": "M-005-lstm-registered",
+                "training_run_id": "LSTM-20261212-122616-OGDC-pypsx",
+                "algorithm": "lstm",
             },
-            "parity_check": {"passed": True},
+            "prediction": {
+                "target": "next_trading_day_direction",
+                "predicted_class": 1,
+                "predicted_direction": "up",
+                "confidence": prob_up,
+                "class_probabilities": {"up": prob_up, "down": round(1.0 - prob_up, 6)},
+            },
+            "parity_check": {
+                "passed": True,
+                "max_abs_diff": 0.0,
+                "tolerance": 1e-5,
+                "reproduced_probability_up": prob_up,
+                "stored_probability_up": prob_up,
+            },
         }
         (pack / "forecast.json").write_text(json.dumps(payload), encoding="utf-8")
         (pack / "artifact_manifest.json").write_text(
@@ -628,6 +660,8 @@ def test_unfinished_intraday_bar_dropped_before_1600_pkt_and_kept_after(tmp_path
                     "artifact_type": ARTIFACT_TYPE,
                     "status": "PASS",
                     "forecast_id": forecast_id,
+                    "ticker": "OGDC",
+                    "selected_variant_id": "M-005",
                     "inventory": {
                         "files": [
                             {

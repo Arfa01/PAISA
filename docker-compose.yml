@@ -12,7 +12,7 @@ services:
     environment:
       PAISA_AUTH_ENABLED: "${PAISA_AUTH_ENABLED:-true}"
       PAISA_COOKIE_SECURE: "${PAISA_COOKIE_SECURE:-true}"
-      PAISA_COOKIE_PATH: "${PAISA_COOKIE_PATH:-/admindashboard}"
+      PAISA_COOKIE_PATH: "${PAISA_COOKIE_PATH:-/}"
       PAISA_TRUST_PROXY: "${PAISA_TRUST_PROXY:-true}"
       PAISA_ADMIN_USERNAME: "${PAISA_ADMIN_USERNAME:-admin}"
       PAISA_ADMIN_PASSWORD_HASH: "${PAISA_ADMIN_PASSWORD_HASH:?Set PAISA_ADMIN_PASSWORD_HASH in .env}"
@@ -64,10 +64,11 @@ services:
       context: .
       dockerfile: deploy/Dockerfile.frontend
       args:
-        VITE_BASE_PATH: "${PAISA_BASE_PATH:-/admindashboard}/"
+        VITE_BASE_PATH: "${PAISA_BASE_PATH:-/}"
+        VITE_PAISA_API_BASE_URL: "/"
     restart: unless-stopped
     environment:
-      PAISA_BASE_PATH: "${PAISA_BASE_PATH:-/admindashboard}"
+      PAISA_BASE_PATH: "${PAISA_BASE_PATH:-/}"
     depends_on:
       - paisa-api
 

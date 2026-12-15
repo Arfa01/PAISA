@@ -149,6 +149,7 @@ const NAVIGATION: Array<{ id: ViewId; label: string; short: string }> = [
 
 interface AppProps {
   client?: PaisaApiClient;
+  skipAuthGate?: boolean;
 }
 
 interface AsyncState<T> {
@@ -163,8 +164,8 @@ const initialAsyncState = <T,>(): AsyncState<T> => ({
   error: null,
 });
 
-export function App({ client = defaultApiClient }: AppProps) {
-  const hasAuthClient = typeof client.getAuthSession === "function";
+export function App({ client = defaultApiClient, skipAuthGate = false }: AppProps) {
+  const hasAuthClient = !skipAuthGate && typeof client.getAuthSession === "function";
   const [authChecked, setAuthChecked] = useState(!hasAuthClient);
   const [authSession, setAuthSession] = useState<AuthSession | null>(null);
   const [activeView, setActiveView] = useState<ViewId>(

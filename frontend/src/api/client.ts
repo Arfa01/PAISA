@@ -225,7 +225,11 @@ function assertRequestedPage(
 }
 
 function normalizeBaseUrl(value: string): string {
-  const trimmed = value.trim().replace(/\/+$/, "");
+  const raw = value.trim();
+  if (raw === "" || raw === "/") {
+    return "";
+  }
+  const trimmed = raw.replace(/\/+$/, "");
   if (/^https?:\/\//i.test(trimmed)) {
     return trimmed;
   }
@@ -243,6 +247,9 @@ export function configuredApiBaseUrl(): string {
   const viteBase = import.meta.env.BASE_URL ?? "/";
   if (viteBase && viteBase !== "/") {
     return normalizeBaseUrl(viteBase);
+  }
+  if (import.meta.env.PROD) {
+    return "";
   }
   return normalizeBaseUrl("http://127.0.0.1:8000");
 }

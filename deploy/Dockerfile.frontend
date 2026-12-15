@@ -5,8 +5,10 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
 COPY frontend ./
-ARG VITE_BASE_PATH=/admindashboard/
+ARG VITE_BASE_PATH=/
+ARG VITE_PAISA_API_BASE_URL=/
 ENV VITE_BASE_PATH=${VITE_BASE_PATH}
+ENV VITE_PAISA_API_BASE_URL=${VITE_PAISA_API_BASE_URL}
 RUN npm run build
 
 FROM caddy:2-alpine

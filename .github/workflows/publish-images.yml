@@ -1,0 +1,154 @@
+name: Publish Images to GHCR
+
+on:
+  workflow_run:
+    workflows:
+      - CI
+    types:
+      - completed
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and push api, worker, and web images to GHCR
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io
+      VITE_BASE_PATH: /admindashboard/
+    steps:
+      - name: Resolve target commit SHA
+        id: target
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            sha="${{ github.event.workflow_run.head_sha }}"
+          else
+            sha="${{ github.sha }}"
+          fi
+          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid commit SHA: $sha" >&2
+            exit 1
+          fi
+          owner="$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          short_sha="${sha:0:12}"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "owner=${owner}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out verified main commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          persist-credentials: false
+
+      - name: Verify build context excludes secrets, data, and model binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Ensure no tracked secrets or model binaries exist in the checkout
+          forbidden="$(find src scripts configs frontend/src deploy -type f \( \
+            -name '.env' -o -name '.env.*' -o -name '*.enc' -o -name '*.pem' -o -name '*.key' -o \
+            -name '*.sqlite3' -o -name '*.db' -o -name '*.joblib' -o -name '*.pkl' -o \
+            -name '*.keras' -o -name '*.h5' -o -name '*.onnx' -o -name '*.pt' -o -name '*.safetensors' \
+          \) 2>/dev/null || true)"
+          if [ -n "$forbidden" ]; then
+            echo "Forbidden secret/data/model files found in image source paths:" >&2
+            echo "$forbidden" >&2
+            exit 1
+          fi
+
+      - name: Set up Docker Buildx
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx version
+          docker buildx create --name paisa-builder --use --bootstrap
+
+      - name: Log in to GitHub Container Registry
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login "$REGISTRY" -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and verify api, worker, and web images locally before pushing
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="${{ steps.target.outputs.sha }}"
+          short_sha="${{ steps.target.outputs.short_sha }}"
+          owner="${{ steps.target.outputs.owner }}"
+          source_url="https://github.com/${{ github.repository }}"
+
+          build_and_audit() {
+            local name="$1"
+            local dockerfile="$2"
+            shift 2
+            local image_base="${REGISTRY}/${owner}/paisa-${name}"
+            docker buildx build \
+              --load \
+              --file "$dockerfile" \
+              --label "org.opencontainers.image.source=${source_url}" \
+              --label "org.opencontainers.image.revision=${sha}" \
+              --label "org.opencontainers.image.version=${short_sha}" \
+              --tag "${image_base}:${sha}" \
+              --tag "${image_base}:sha-${short_sha}" \
+              --tag "${image_base}:latest" \
+              "$@" \
+              .
+
+            # Verify no secrets, datasets, or model binaries leaked into /app or /srv
+            docker run --rm --entrypoint /bin/sh "${image_base}:${sha}" -c '
+              for root in /app /srv; do
+                if [ -d "$root" ]; then
+                  leaked="$(find "$root" -maxdepth 4 \( \
+                    -name ".env" -o -name ".env.*" -o -name "*.enc" -o -name "*.sqlite3" -o \
+                    -name "*.joblib" -o -name "*.keras" -o -name "*.h5" -o -name "*.pkl" \
+                  \) 2>/dev/null || true)"
+                  if [ -n "$leaked" ]; then
+                    echo "Leaked file inside image: $leaked" >&2
+                    exit 1
+                  fi
+                fi
+              done
+            '
+          }
+
+          build_and_audit "api" "deploy/Dockerfile.api"
+          build_and_audit "worker" "deploy/Dockerfile.worker"
+          build_and_audit "web" "deploy/Dockerfile.frontend" --build-arg "VITE_BASE_PATH=${VITE_BASE_PATH}"
+
+      - name: Push verified images to GHCR
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="${{ steps.target.outputs.sha }}"
+          short_sha="${{ steps.target.outputs.short_sha }}"
+          owner="${{ steps.target.outputs.owner }}"
+
+          for name in api worker web; do
+            image_base="${REGISTRY}/${owner}/paisa-${name}"
+            docker push "${image_base}:${sha}"
+            docker push "${image_base}:sha-${short_sha}"
+            docker push "${image_base}:latest"
+          done

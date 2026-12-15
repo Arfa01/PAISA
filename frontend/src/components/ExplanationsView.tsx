@@ -373,21 +373,21 @@ function LocalWaterfall({ explanation }: { explanation: LocalExplanation }) {
   const hi = Math.max(...all) + pad;
   const x = (value: number) => labelWidth + ((value - lo) / (hi - lo)) * plotWidth;
   const height = (rows.length + 2) * rowHeight;
-  const outcome = explanation.actual_class === 1 ? "up" : "not up";
-  const predicted = explanation.predicted_class === 1 ? "up" : "not up";
+  const outcome = explanation.actual_class === 1 ? "up" : "flat or lower";
+  const predicted = explanation.predicted_class === 1 ? "up" : "flat or lower";
 
   return (
     <>
       <p className="criteria-note">
         Prediction for {explanation.target_date} (using data up to {explanation.feature_date}):{" "}
-        <strong>{percent(explanation.probability_up)}</strong> chance of an up day, so the
+        <strong>{percent(explanation.probability_up)}</strong> model-estimated probability of a higher close, so the
         model said <strong>{predicted}</strong>. The actual day was <strong>{outcome}</strong>.
       </p>
       <figure className="shap-chart">
         <svg
           viewBox={`0 0 ${labelWidth + plotWidth + 90} ${height}`}
           role="img"
-          aria-label={`SHAP waterfall for ${explanation.model_id} on ${explanation.target_date}`}
+          aria-label={`${explanation.explainer_method} waterfall for ${explanation.model_id} on ${explanation.target_date}`}
         >
           <line x1={x(explanation.expected_value)} x2={x(explanation.expected_value)} y1={0} y2={height} className="shap-guide" />
           <WaterfallMarker y={0} x={x(explanation.expected_value)} label="Model average" value={percent(explanation.expected_value)} labelWidth={labelWidth} />
@@ -415,7 +415,7 @@ function LocalWaterfall({ explanation }: { explanation: LocalExplanation }) {
         <figcaption>
           <span className="shap-key" style={{ background: UP }} /> pushed the up-probability higher{" "}
           <span className="shap-key" style={{ background: DOWN }} /> pushed it lower. Steps add up
-          exactly from the model average to this day&apos;s probability.
+          from the model average to this day&apos;s probability within numerical tolerance.
         </figcaption>
       </figure>
     </>

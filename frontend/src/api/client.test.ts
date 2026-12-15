@@ -263,6 +263,19 @@ describe("PaisaApiClient response validation", () => {
     });
   });
 
+  it("requests the selected ticker and rejects cross-symbol price data", async () => {
+    const { rows } = makeHistoricalPrices();
+    const mock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(historicalPricePage(rows, { ticker: "TEST" })))
+      .mockResolvedValueOnce(jsonResponse(historicalPricePage(rows)));
+    vi.stubGlobal("fetch", mock);
+    const client = new PaisaApiClient("http://127.0.0.1:8000");
+    const signal = new AbortController().signal;
+    expect((await client.getHistoricalPrices(RUN_ID, signal, "TEST")).ticker).toBe("TEST");
+    expect(mock).toHaveBeenCalledWith(expect.stringContaining("/stocks/TEST/prices?"), expect.any(Object));
+    await expect(client.getHistoricalPrices(RUN_ID, signal, "TEST")).rejects.toMatchObject({kind:"malformed"});
+  });
+
   it("collects every run-scoped historical-price page without a legacy request", async () => {
     const history = makeHistoricalPrices();
     const fetchMock = vi

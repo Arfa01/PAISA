@@ -1324,6 +1324,7 @@ export const newsSchema = z.object({
       source_name: text,
       url: z.string().url().nullable(),
       published_at: text.nullable(),
+      available_at: text.nullable().optional(),
       linked_to_ticker: z.boolean(),
       sentiment: z
         .object({
@@ -1555,8 +1556,8 @@ const selectedLocalExplanationSchema = z.object({
   expected_value: probability,
   probability_up: probability,
   additivity_error: nonNegativeFinite,
-  top_contributions: z.array(selectedLocalContributionSchema).max(MAX_UNPAGINATED_COLLECTION_SIZE),
-  contributions: z.array(selectedLocalContributionSchema).max(MAX_UNPAGINATED_COLLECTION_SIZE),
+  top_contributions: z.array(selectedLocalContributionSchema).max(8),
+  contributions: z.array(selectedLocalContributionSchema).max(19),
   interpretation_policy: text.nullable(),
 });
 
@@ -1583,7 +1584,7 @@ const selectedParityCheckSchema = z.object({
   passed: z.boolean(),
 });
 
-export const selectedPredictionSchema = z.object({
+const selectedEnvelope = z.object({
   schema_version: text,
   mode: z.enum(["forecast", "evaluated_past_session"]),
   ticker: text,
@@ -1630,6 +1631,114 @@ export const selectedPredictionSchema = z.object({
   limitations: z.array(text).max(MAX_UNPAGINATED_COLLECTION_SIZE),
   disclaimer: academicDisclaimer,
 });
+
+// The current six-model contract uses the 19 technical inputs in paisa.features.
+const featureNames = new Set([
+  "open", "close", "volume", "daily_return", "log_return", "close_lag_1", "close_lag_5",
+  "close_lag_10", "volume_lag_1", "ma_5", "ma_10", "ma_20", "return_volatility_5",
+  "return_volatility_10", "volume_change", "rsi_14", "macd_line", "macd_signal", "macd_hist",
+]);
+
+type SelectedRow = z.infer<typeof selectedEnvelope>;
+
+export function consistentExplanation(row: Pick<SelectedRow, "selected_model" | "local_explanation" | "prediction" | "mode" | "forecast_id">) {
+  const local = row.local_explanation;
+  if (!local) return true;
+  const isForecast = row.mode === "forecast";
+  const algorithm = row.selected_model.algorithm;
+  const recurrent = algorithm === "lstm";
+  if (isForecast) {
+    if (local.source_pack_run_id !== row.forecast_id || local.explanation_run_id !== row.forecast_id) return false;
+  } else if (!explanationRunId.safeParse(local.explanation_run_id).success ||
+    !explanationRunId.safeParse(local.source_pack_run_id).success ||
+    !local.source_pack_run_id.includes(recurrent ? "-lstm-" : "-tree-")) return false;
+
+  const method = local.explainer_method;
+  if (recurrent ? method !== "Expected Gradients (LSTM)" :
+    method !== "Tree SHAP" && !(isForecast && method === "Tree Interventional Attribution")) return false;
+
+  const items = [...local.contributions].sort((a, b) => {
+    const difference = Math.abs(b.shap_value) - Math.abs(a.shap_value);
+    return difference || (a.feature_name < b.feature_name ? -1 : a.feature_name > b.feature_name ? 1 : 0);
+  });
+  if (items.length !== featureNames.size || new Set(items.map(item => item.feature_name)).size !== items.length ||
+    !items.every((item, index) => featureNames.has(item.feature_name) && item.rank === index + 1)) return false;
+  if (local.top_contributions.length !== Math.min(8, items.length) ||
+    !local.top_contributions.every((item, index) => {
+      const full = items[index]!;
+      return item.rank === full.rank && item.feature_name === full.feature_name &&
+        item.feature_value === full.feature_value && item.shap_value === full.shap_value;
+    })) return false;
+
+  // Both producers explain upward probability. Forecast errors are absolute,
+  // historical residuals signed. These tolerances are independent of model parity.
+  const tolerance = recurrent ? 5e-4 : algorithm === "random_forest" ? 5e-5 : 1e-6;
+  const output = items.reduce((sum, item) => sum + item.shap_value, local.expected_value);
+  const residual = output - local.probability_up;
+  const rounding = 0.000000501;
+  const replayTolerance = recurrent ? 1e-5 : 1e-6;
+  return Math.abs(local.additivity_error) <= tolerance && Math.abs(residual) <= tolerance + 1e-12 &&
+    Math.abs((isForecast ? Math.abs(residual) : residual) - local.additivity_error) <= 1e-9 &&
+    Math.abs(local.probability_up - row.prediction.class_probabilities.up) <=
+      rounding + (isForecast ? 0 : replayTolerance);
+}
+
+export const realPriceProvider = z.enum(["psx_dps", "pypsx_api", "pypsx_toolkit"]);
+
+export function consistentDirection(row: Pick<SelectedRow, "mode" | "prediction">) {
+  const p = row.prediction;
+  const { up, down } = p.class_probabilities;
+  // Unified persisted rows break ties towards zero. The forecast builder uses >= 0.5.
+  const higher = row.mode === "forecast" ? up >= 0.5 : up > down;
+  return [up, down, p.confidence].every(n => Number.isFinite(n) && n >= 0 && n <= 1) &&
+    Math.abs(up + down - 1) <= 1.000001e-6 &&
+    p.predicted_class === Number(higher) && p.predicted_direction === (higher ? "up" : "down") &&
+    Math.abs(p.confidence - (higher ? up : down)) <= 0.000000501;
+}
+
+const forecastCore = selectedEnvelope.extend({
+  mode: z.literal("forecast"),
+  forecast_id: text.regex(/^FCT-\d{8}-\d{6}-OGDC(?:-[a-z0-9-]+)?$/),
+  comparison_id: text.regex(/^CMP-[A-Za-z0-9._-]+$/),
+  data_provider: realPriceProvider,
+  actual_outcome: z.null(),
+  parity_check: selectedParityCheckSchema,
+}).refine(row => {
+  const { selected_model: model, parity_check: parity } = row;
+  const recurrent = ["M-005", "M-006"].includes(model.variant_id);
+  const expected = recurrent ? "lstm" : model.variant_id === "M-004" ? "xgboost" : "random_forest";
+  const training = recurrent ? /^LSTM-[A-Za-z0-9._-]+$/ : /^TRN-[A-Za-z0-9._-]+$/;
+  return unifiedVariant.safeParse(model.variant_id).success && model.algorithm === expected &&
+    model.registered_model_id.startsWith(model.variant_id + "-") && !!model.training_run_id &&
+    training.test(model.training_run_id) && row.feature_date === row.latest_data_date &&
+    row.feature_date < row.target_date && row.target_date === row.estimated_next_session_date &&
+    row.prediction.target === "next_trading_day_direction" && consistentDirection(row) &&
+    parity.passed && parity.tolerance > 0 && parity.tolerance <= 1e-5 &&
+    parity.max_abs_diff <= parity.tolerance && parity.feature_date < parity.target_date &&
+    parity.target_date <= row.latest_data_date &&
+    Math.abs(Math.abs(parity.reproduced_probability_up - parity.stored_probability_up) -
+      parity.max_abs_diff) <= 1.0001e-8;
+}, { message: "Missing or inconsistent forecast verification evidence" });
+
+export const selectedPredictionSchema = forecastCore.refine(consistentExplanation);
+export const evaluatedPredictionSchema = selectedEnvelope.extend({
+  mode: z.literal("evaluated_past_session"),
+  forecast_id: z.null(),
+  actual_outcome: selectedActualOutcomeSchema,
+  local_explanation: selectedLocalExplanationSchema.extend({ additivity_error: finite }).nullable(),
+}).refine(row => row.prediction.target === "next_trading_day_direction" && consistentDirection(row) &&
+  row.actual_outcome.actual_direction === (row.actual_outcome.actual_class ? "up" : "down") &&
+  row.actual_outcome.prediction_correct === (row.actual_outcome.actual_class === row.prediction.predicted_class)
+).refine(consistentExplanation);
+
+// Reject malformed attributions separately. Revalidate every other field with
+// the same strict schema so an invalid core can never be rescued by this step.
+export const forecastResponseSchema = z.preprocess((value) => {
+  if (!value || typeof value !== "object" || !("local_explanation" in value) ||
+    value.local_explanation === null || selectedPredictionSchema.safeParse(value).success) return value;
+  return { ...value, local_explanation: null,
+    explanation_unavailable_reason: "Forecast explanation unavailable. The contributions could not be verified." };
+}, selectedPredictionSchema);
 
 const finiteNumber = z.number().finite();
 

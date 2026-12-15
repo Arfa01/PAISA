@@ -226,6 +226,7 @@ class ValidatedUnifiedComparison:
     artifact_paths: frozenset[str]
     signature: tuple[tuple[Any, ...], ...]
     portfolio_payloads: Mapping[str, bytes] = MappingProxyType({})
+    market_payloads: Mapping[str, bytes] = MappingProxyType({})
     prediction_payloads: Mapping[str, bytes] = MappingProxyType({})
     source_manifest_payloads: Mapping[str, bytes] = MappingProxyType({})
     manifest_sha256: str = ""
@@ -5604,6 +5605,10 @@ class ArtifactRepository:
                     artifact_paths=frozenset(inventory),
                     signature=signature_after,
                     portfolio_payloads=portfolio_payloads,
+                    market_payloads=MappingProxyType({
+                        path: data for path, data in payloads.items()
+                        if path.startswith("evidence/market_data/")
+                    }),
                     prediction_payloads=prediction_payloads,
                     source_manifest_payloads=source_manifest_payloads,
                     manifest_sha256=observed_manifest_digest,
@@ -6788,9 +6793,15 @@ class ArtifactRepository:
         prob_up = _finite_float(chosen.get("probability_up"), field="probability_up")
         prob_down = _finite_float(chosen.get("probability_down"), field="probability_down")
         pred_class = _integer(chosen.get("predicted_class"), field="predicted_class")
-        if pred_class not in (0, 1):
+        if (not 0 <= prob_up <= 1 or not 0 <= prob_down <= 1
+                or abs(prob_up + prob_down - 1) > 1e-6
+                or pred_class != int(prob_up > prob_down)):
             raise ArtifactIntegrityError(f"Invalid predicted_class: {pred_class}")
         direction = "up" if pred_class == 1 else "down"
+        # Retain precision if rounding would turn a strict class-1 win into a tie.
+        rounded_up, rounded_down = round(prob_up, 6), round(prob_down, 6)
+        if (rounded_up > rounded_down) == bool(pred_class) and abs(rounded_up + rounded_down - 1) <= 1e-6:
+            prob_up, prob_down = rounded_up, rounded_down
         confidence = max(prob_up, prob_down)
         raw_actual = chosen.get("actual_class")
         actual_outcome: dict[str, Any] | None = None
@@ -6867,18 +6878,16 @@ class ArtifactRepository:
         )
         training_run_id = str(src_manifest.get("run_id") or "")
 
-        # Resolve price data provider from verified vertical-slice certificate or sources
-        price_provider = "verified_snapshot"
-        vsl_cert_bytes = comparison.source_manifest_payloads.get(
-            "evidence/source_manifests/baseline_vertical_manifest_certificate.json"
-        )
-        if vsl_cert_bytes:
-            vsl_cert = json.loads(vsl_cert_bytes.decode("utf-8"))
-            price_provider = str(
-                vsl_cert.get("source_mode")
-                or vsl_cert.get("provider")
-                or price_provider
-            )
+        # Use the checksum-verified snapshot for this winner's source role.
+        price_file = "lstm_ogdc_prices.csv" if is_lstm else "baseline_psx_prices.csv"
+        snapshot = comparison.market_payloads[f"evidence/market_data/{price_file}"]
+        providers = {
+            row.get("source") for row in csv.DictReader(io.StringIO(snapshot.decode("utf-8-sig")))
+            if row.get("ticker") == safe_ticker
+        }
+        if len(providers) != 1 or not providers <= {"psx_dps", "pypsx_toolkit", "pypsx_api"}:
+            raise ArtifactIntegrityError("Missing or inconsistent comparison price source")
+        price_provider = providers.pop()
 
         holdout_ctx = comparison.summary.get("holdout_context", {})
         holdout_start = str(holdout_ctx.get("target_start") or "")
@@ -6914,10 +6923,10 @@ class ArtifactRepository:
                 "target": "next_trading_day_direction",
                 "predicted_direction": direction,
                 "predicted_class": pred_class,
-                "confidence": round(confidence, 6),
+                "confidence": confidence,
                 "class_probabilities": {
-                    "down": round(prob_down, 6),
-                    "up": round(prob_up, 6),
+                    "down": prob_down,
+                    "up": prob_up,
                 },
             },
             "evaluation": {

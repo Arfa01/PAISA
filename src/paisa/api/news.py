@@ -80,7 +80,7 @@ def recent_news(ticker: str, limit: int = Query(default=20, ge=1, le=100)) -> di
             detail="News database not found. Run scripts/run_news_pipeline.py first.",
         )
     try:
-        with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as connection:
+        with sqlite3.connect(f"file:{path.as_posix()}?mode=ro&immutable=1", uri=True) as connection:
             rows = connection.execute(_QUERY, (symbol, limit)).fetchall()
     except sqlite3.Error as error:
         raise HTTPException(status_code=409, detail="News database could not be read.") from error

@@ -409,6 +409,9 @@ def _fetch_pypsx_csv_bytes(ctx: JobContext, ticker: str) -> bytes:
         raise RuntimeError(f"pypsx returned zero rows for {ticker}.")
     if "ticker" not in df.columns:
         df.insert(1, "ticker", ticker.strip().upper())
+    if "source" not in df.columns:
+        # Forecast and comparison packs must agree on the data provider.
+        df["source"] = PyPsxApiProvider.source_name
     buf = io.StringIO()
     df.to_csv(buf, index=False)
     return buf.getvalue().encode("utf-8")

@@ -150,6 +150,8 @@ const NAVIGATION: Array<{ id: ViewId; label: string; short: string }> = [
 interface AppProps {
   client?: PaisaApiClient;
   skipAuthGate?: boolean;
+  /** Session already resolved by the parent gate; keeps Operations unlocked. */
+  initialAuthSession?: AuthSession | null;
 }
 
 interface AsyncState<T> {
@@ -164,10 +166,14 @@ const initialAsyncState = <T,>(): AsyncState<T> => ({
   error: null,
 });
 
-export function App({ client = defaultApiClient, skipAuthGate = false }: AppProps) {
+export function App({
+  client = defaultApiClient,
+  skipAuthGate = false,
+  initialAuthSession = null,
+}: AppProps) {
   const hasAuthClient = !skipAuthGate && typeof client.getAuthSession === "function";
   const [authChecked, setAuthChecked] = useState(!hasAuthClient);
-  const [authSession, setAuthSession] = useState<AuthSession | null>(null);
+  const [authSession, setAuthSession] = useState<AuthSession | null>(initialAuthSession);
   const [activeView, setActiveView] = useState<ViewId>(
     window.location.hash === "#explanations" ? "explanations" : "overview",
   );

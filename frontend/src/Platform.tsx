@@ -68,7 +68,7 @@ export function Platform({ client = apiClient }: PlatformProps) {
   }
 
   return /^\/research\/?$/.test(window.location.pathname) ? (
-    <App client={client} skipAuthGate />
+    <App client={client} skipAuthGate initialAuthSession={authSession} />
   ) : (
     <Investor client={client} />
   );

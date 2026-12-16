@@ -5,20 +5,19 @@ OGDC vertical-slice results from the real PAISA API.
 
 ## Research workspace
 
-Open `/research` and choose an analysis run. Use the left sidebar to change
-stages. On narrow screens, open **Stages** to show the same vertical menu.
-The picker shows each stock and
-the recorded dates. The evaluation periods are fixed by the saved results.
+Open `/research` and choose an analysis run. Each workspace opens directly
+from the left sidebar or the section selector on narrow screens.
 
-1. **Data & features** shows coverage, input context, price history and news.
-2. **Training** shows the candidates, split counts and validation selection.
-3. **Evaluation** compares predictions on held-out dates. Expand the full
-   six-model report for benchmarks, fees and confusion matrices. The separate
-   walk-forward study has its own stock, period and input filters.
-4. **Explainability** loads evidence for the linked comparison and starts with
-   its selected model when available. The `#explanations` link opens this step.
-5. **Predictions & backtests** distinguishes current forecasts from past
-   sessions and simulated portfolios. A different forecast comparison is flagged.
+- **Dataset** includes the run overview, prices, news and source records.
+- **Analysis** includes training, scores and charts, the independent walk-forward
+  study, full comparison tables and feature attribution.
+- **Forecasts & simulation** separates predictions, backtests and the ledger.
+  Select a row range to jump to a trade or balance history page.
+
+Experiment filters, explanation settings and the selected ledger experiment
+stay active across workspace changes until the analysis run changes or the
+page reloads. The saved run determines evaluation dates. The walk-forward
+study has independent filters. The `#explanations` link opens Explainability.
 
 Operations is a separate workspace for authorized controls. Research views
 read existing results. They never train models or execute trades in the browser.

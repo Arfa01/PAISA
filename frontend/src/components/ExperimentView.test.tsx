@@ -75,11 +75,11 @@ describe("experiment detail view", () => {
     );
 
     expect(await screen.findByText("02 Jan 2026")).toBeInTheDocument();
-    const next = screen.getByRole("button", {
-      name: "Trade history: next page",
+    const next = screen.getByRole("combobox", {
+      name: "Trade history row range",
     });
     await waitFor(() => expect(next).toBeEnabled());
-    await user.click(next);
+    await user.selectOptions(next, "10");
 
     expect(await screen.findByText("02 Feb 2026")).toBeInTheDocument();
     expect(screen.getByText("Rows 11–12 of 12")).toBeInTheDocument();
@@ -112,11 +112,11 @@ describe("experiment detail view", () => {
       .getByRole("heading", { name: "Portfolio snapshots" })
       .closest("article")!;
     expect(await within(snapshotPanel).findByText("05 Jan 2026")).toBeInTheDocument();
-    const next = screen.getByRole("button", {
-      name: "Portfolio snapshots: next page",
+    const next = screen.getByRole("combobox", {
+      name: "Portfolio snapshots row range",
     });
     await waitFor(() => expect(next).toBeEnabled());
-    await user.click(next);
+    await user.selectOptions(next, "10");
 
     expect(await screen.findByText("02 Mar 2026")).toBeInTheDocument();
     expect(screen.getByText("Rows 11–12 of 12")).toBeInTheDocument();
@@ -153,18 +153,18 @@ describe("experiment detail view", () => {
       />,
     );
 
-    const tradeNext = screen.getByRole("button", {
-      name: "Trade history: next page",
+    const tradeNext = screen.getByRole("combobox", {
+      name: "Trade history row range",
     });
-    const snapshotNext = screen.getByRole("button", {
-      name: "Portfolio snapshots: next page",
+    const snapshotNext = screen.getByRole("combobox", {
+      name: "Portfolio snapshots row range",
     });
     await waitFor(() => {
       expect(tradeNext).toBeEnabled();
       expect(snapshotNext).toBeEnabled();
     });
-    await user.click(tradeNext);
-    await user.click(snapshotNext);
+    await user.selectOptions(tradeNext, "10");
+    await user.selectOptions(snapshotNext, "10");
     await waitFor(() => {
       expect(client.getTrades).toHaveBeenLastCalledWith(
         RUN_ID,

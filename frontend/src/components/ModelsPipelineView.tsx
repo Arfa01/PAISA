@@ -1,8 +1,6 @@
 import type { CoreRunData, UnifiedComparisonData } from "../api/types";
 import { ModelComparisonView } from "./ModelComparisonView";
-import { UnifiedComparisonResults } from "./UnifiedComparisonView";
 import { formatPercent } from "../utils/format";
-import { Evidence } from "./Evidence";
 
 export function ModelsPipelineView({ data, unified }: {
   data: CoreRunData;
@@ -19,14 +17,15 @@ export function ModelsPipelineView({ data, unified }: {
   return (
     <>
       <header className="research-lead">
-        <p className="eyebrow">03 / Experiments &amp; evaluation</p>
-        <h1>{winner} · {score == null ? "Test score unavailable" : formatPercent(score) + " balanced accuracy on test days"}</h1>
-        <p>{baseline != null && <>Repeating the previous direction scored {formatPercent(baseline)}. </>}Balanced accuracy gives equal weight to rising and non-rising days.</p>
+        <h1>Model scores</h1>
+        <div className="research-facts">
+          <div><span>Validation selection</span><strong>{winner}</strong></div>
+          <div><span>Test balanced accuracy</span><strong>{formatPercent(score)}</strong></div>
+          {baseline != null && <div><span>Previous direction</span><strong>{formatPercent(baseline)}</strong></div>}
+        </div>
       </header>
       <ModelComparisonView models={data.models} summary={data.summary} unified={unified} />
-      {unified && <Evidence title="Full six-model report · benchmarks, fees and confusion matrices">
-        <UnifiedComparisonResults data={unified} />
-      </Evidence>}
+
     </>
   );
 }

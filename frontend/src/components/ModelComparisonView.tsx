@@ -7,7 +7,6 @@ import type {
   VerticalSliceSummaryResponse,
 } from "../api/types";
 import { formatDate, formatInteger, formatPercent, humanize } from "../utils/format";
-import { Evidence } from "./Evidence";
 import { Plot } from "./Plot";
 
 export interface ModelComparisonViewProps {
@@ -204,7 +203,6 @@ export function ModelComparisonView({
             </table>
           </div>
 
-          <Evidence title="Compare accuracy and F1 in charts">
           <div className="chart-grid">
             <Plot
               ariaLabel="Grouped bar chart comparing validation balanced accuracy and validation F1 for every model."
@@ -239,7 +237,6 @@ export function ModelComparisonView({
               }}
             />
           </div>
-          </Evidence>
         </>
       )}
     </section>

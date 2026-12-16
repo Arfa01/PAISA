@@ -17,19 +17,19 @@ import type {
   VerticalSliceSummaryResponse,
 } from "./api/types";
 import type { AuthSession } from "./api/controlSchemas";
-import { DataPipelineView } from "./components/DataPipelineView";
 import { LoginView } from "./components/LoginView";
 import { MergedExperimentsView } from "./components/MergedExperimentsView";
 import { ModelsPipelineView } from "./components/ModelsPipelineView";
 import { OperationsView } from "./components/OperationsView";
 import { type PortfolioComparisonSourceMeta } from "./components/PortfolioComparisonView";
 import { PredictView } from "./components/PredictView";
-import { TrainingView, SimulationRules } from "./components/OverviewView";
+import { OverviewView, TrainingView, SimulationRules } from "./components/OverviewView";
 import { ExplanationsView } from "./components/ExplanationsView";
 import { ExperimentsExplorerView } from "./components/ExperimentsExplorerView";
-import { UnifiedComparisonView } from "./components/UnifiedComparisonView";
+import { UnifiedComparisonResults, UnifiedComparisonView } from "./components/UnifiedComparisonView";
 import { PortfolioComparisonView } from "./components/PortfolioComparisonView";
-import { Evidence } from "./components/Evidence";
+import { PricesNewsView } from "./components/PricesNewsView";
+import { ProvenanceView } from "./components/ProvenanceView";
 import { formatDate } from "./utils/format";
 
 function buildUnifiedPortfolios(
@@ -119,14 +119,26 @@ function buildUnifiedPortfolioSummary(
 
 const DEFAULT_DISCLAIMER = "Academic simulation; not financial advice.";
 
-const stages = [
-  { id: "data", label: "Data & features" },
-  { id: "training", label: "Training" },
-  { id: "evaluation", label: "Evaluation" },
-  { id: "explanations", label: "Explainability" },
-  { id: "predictions", label: "Predictions & backtests" },
+const sections = [
+  { group: "Dataset", items: [
+    { id: "data", label: "Run overview" },
+    { id: "prices", label: "Prices & news" },
+    { id: "sources", label: "Data sources" },
+  ] },
+  { group: "Analysis", items: [
+    { id: "training", label: "Training" },
+    { id: "evaluation", label: "Model scores" },
+    { id: "experiments", label: "Experiments" },
+    { id: "report", label: "Full comparison" },
+    { id: "explanations", label: "Explainability" },
+  ] },
+  { group: "Forecasts & simulation", items: [
+    { id: "predictions", label: "Predictions" },
+    { id: "backtests", label: "Backtests" },
+    { id: "trades", label: "Trades & balances" },
+  ] },
 ] as const;
-type ViewId = (typeof stages)[number]["id"] | "operations";
+type ViewId = (typeof sections)[number]["items"][number]["id"] | "operations";
 
 interface AppProps {
   client?: PaisaApiClient;
@@ -159,14 +171,13 @@ export function App({
   const [activeView, setActiveView] = useState<ViewId>(
     startsAtExplanations ? "explanations" : "data",
   );
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [lastStage, setLastStage] = useState<ViewId>("data");
-  const index = stages.findIndex(stage => stage.id === activeView);
-  const previous = stages[index - 1];
-  const next = stages[index + 1];
+  const [lastView, setLastView] = useState<ViewId>("data");
+  const [visited, setVisited] = useState<ViewId[]>(startsAtExplanations ? ["explanations"] : []);
   function navigate(view: ViewId) {
-    if (view === "operations") setLastStage(activeView);
-    setMenuOpen(false);
+    if (view === "operations") setLastView(activeView);
+    if (["experiments", "explanations", "trades"].includes(view)) {
+      setVisited(current => current.includes(view) ? current : [...current, view]);
+    }
     setActiveView(view);
     document.getElementById("research-start")?.focus();
     if (document.documentElement.scrollTop) window.scrollTo(0, 0);
@@ -379,7 +390,7 @@ export function App({
 
   useEffect(() => {
     if (
-      activeView !== "predictions" ||
+      activeView !== "backtests" ||
       !selectedRunId ||
       !visibleCore ||
       unifiedState.loading
@@ -491,24 +502,25 @@ export function App({
     );
   }
 
-  function renderContent() {
-    if (unifiedState.loading && (activeView === "training" || activeView === "evaluation")) {
+  function renderContent(view: ViewId) {
+    if (view === "experiments") {
+      return <ExperimentsExplorerView client={client} initialStock={selectedRun?.symbol} />;
+    }
+    if (unifiedState.loading && ["training", "evaluation", "report", "trades"].includes(view)) {
       return <LoadingPanel label="Checking for a matching model comparison…" />;
     }
-    if (activeView === "evaluation") {
-      return (
-        <div className="pipeline-stage">
-          {visibleCore ? <ModelsPipelineView data={visibleCore} unified={activeUnified} />
-            : runs.loading || core.loading ? <LoadingPanel label="Loading evaluation…" />
-            : <UnifiedComparisonView client={client} />}
-          <Evidence title="Does news or macroeconomic data improve predictions?">
-            <p className="scope-note">Separate walk-forward study · The filters below apply only to this study. Compare input sets over matching dates.</p>
-            <ExperimentsExplorerView client={client} initialStock={selectedRun?.symbol} />
-          </Evidence>
-        </div>
-      );
+    if (view === "report" || (view === "evaluation" && !visibleCore)) {
+      if (runs.loading || core.loading) return <LoadingPanel label="Loading comparison…" />;
+      if (activeUnified) return <div className="pipeline-stage">
+        <h1>Full comparison</h1>
+        <UnifiedComparisonResults data={activeUnified} />
+      </div>;
+      return <>
+        {selectedRunId && <p className="scope-note">No six-model comparison matches this run. The comparison below uses its own data.</p>}
+        <UnifiedComparisonView client={client} />
+      </>;
     }
-    if (activeView === "explanations") {
+    if (view === "explanations") {
       if (runs.loading || core.loading || unifiedState.loading) return <LoadingPanel label="Matching model explanations…" />;
       if (selectedRunId && !activeUnified) return <section className="state-panel" role="status">
         <h1>No matching comparison for this run</h1>
@@ -519,8 +531,16 @@ export function App({
           initialModel={activeUnified?.summary.reported_outcomes.validation_selected_model.variant_id} />
         : <p role="status">Explanations are unavailable.</p>;
     }
-    if (activeView === "predictions") {
+    if (view === "predictions") {
       if (runs.loading) return <LoadingPanel label="Loading available stocks…" />;
+      return typeof client.getSelectedPrediction === "function" ?
+        <PredictView key={selectedRunId} client={client} symbol={selectedRun?.symbol}
+          comparisonId={activeComparisonId} matching={core.loading || unifiedState.loading} />
+        : <p role="status">Forecast service unavailable.</p>;
+    }
+    if (view === "trades") return renderExperiment();
+    if (view === "backtests" && visibleCore) {
+      if (unifiedState.loading) return <LoadingPanel label="Loading backtest…" />;
       const useUnifiedCurves =
         Boolean(activeUnified) &&
         typeof client.getAllUnifiedEquityCurves === "function" &&
@@ -555,33 +575,20 @@ export function App({
       const scopeMatches = portfolioSeries.scopeKey === expectedScopeKey;
       return (
         <div className="pipeline-stage">
-          {typeof client.getSelectedPrediction === "function" ?
-            <PredictView key={selectedRunId} client={client} symbol={selectedRun?.symbol} comparisonId={activeComparisonId} matching={core.loading || unifiedState.loading} />
-            : <p role="status">Forecast service unavailable.</p>}
-          {unifiedState.loading && <p role="status">Checking for a matching backtest…</p>}
-          {!unifiedState.loading && visibleCore && portfolioData && portfolioSummary && <>
-            <Evidence title="Historical backtest · portfolios, returns and drawdowns">
-              <PortfolioComparisonView
-                portfolios={portfolioData}
-                summary={portfolioSummary}
-                equityRows={scopeMatches ? portfolioSeries.equityRows : []}
-                drawdownRows={scopeMatches ? portfolioSeries.drawdownRows : []}
-                loading={unifiedState.loading || portfolioSeries.loading || !scopeMatches}
-                error={scopeMatches ? portfolioSeries.error : null}
-                sourceMeta={sourceMeta}
-              />
-            </Evidence>
-            <Evidence title="Simulation rules and trading costs">
-              <SimulationRules data={visibleCore} />
-            </Evidence>
-            <Evidence title="Experiment settings, trades and daily balances">
-              {renderExperiment()}
-            </Evidence>
-          </>}
+          <PortfolioComparisonView
+            portfolios={portfolioData ?? visibleCore.portfolios}
+            summary={portfolioSummary ?? visibleCore.summary}
+            equityRows={scopeMatches ? portfolioSeries.equityRows : []}
+            drawdownRows={scopeMatches ? portfolioSeries.drawdownRows : []}
+            loading={unifiedState.loading || portfolioSeries.loading || !scopeMatches}
+            error={scopeMatches ? portfolioSeries.error : null}
+            sourceMeta={sourceMeta}
+          />
+          <SimulationRules data={visibleCore} />
         </div>
       );
     }
-    if (activeView === "operations") {
+    if (view === "operations") {
       return (
         <OperationsView
           client={client}
@@ -630,9 +637,12 @@ export function App({
     }
     if (!visibleCore) return null;
 
-    return activeView === "training"
+    if (view === "prices") return <PricesNewsView client={client} detail={visibleCore.detail} summary={visibleCore.summary} />;
+    if (view === "sources") return <ProvenanceView source={visibleCore.source} />;
+    if (view === "evaluation") return <div className="pipeline-stage"><ModelsPipelineView data={visibleCore} unified={activeUnified} /></div>;
+    return view === "training"
       ? <div className="pipeline-stage"><TrainingView data={visibleCore} unified={activeUnified} /></div>
-      : <DataPipelineView matching={unifiedState.loading} client={client} data={visibleCore} unified={activeUnified} />;
+      : <div className="pipeline-stage"><OverviewView matching={unifiedState.loading} data={visibleCore} unified={activeUnified} /></div>;
   }
 
   if (!authChecked) {
@@ -690,6 +700,7 @@ export function App({
                 loading: false,
                 error: null,
               });
+              setVisited([]);
               navigate("data");
             }}
           >
@@ -706,40 +717,38 @@ export function App({
             </span>
           ) : null}
         </div>
-        <button className="research-admin" type="button" onClick={() => navigate(activeView === "operations" ? lastStage : "operations")}>
+        <button className="research-admin" type="button" onClick={() => navigate(activeView === "operations" ? lastView : "operations")}>
           {activeView === "operations" ? "← Research" : "Operations"}
         </button>
       </header>
-      <div id="research-start" tabIndex={-1} className={index >= 0 ? "research-workspace" : undefined}>
-        {index >= 0 && (
-          <aside className="research-sidebar" aria-label="Research stages"
-            onKeyDown={event => {
-              if (event.key === "Escape" && menuOpen) {
-                setMenuOpen(false);
-                document.getElementById("stage-toggle")?.focus();
-              }
-            }}>
-            <button id="stage-toggle" type="button" aria-controls="research-nav"
-              aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}>
-              <span>☰ &nbsp; Stages</span> {stages[index]?.label}
-            </button>
-            <nav id="research-nav" className="research-steps" aria-label="Research pipeline">
-              <p>Research pipeline</p>
-              {stages.map((stage, i) => (
-                <button key={stage.id} type="button" onClick={() => navigate(stage.id)}
-                  aria-current={activeView === stage.id ? "step" : undefined}>
-                  <span>0{i + 1}</span>{stage.label}
-                </button>
-              ))}
+      <div id="research-start" tabIndex={-1} className={activeView !== "operations" ? "research-workspace" : undefined}>
+        {activeView !== "operations" && (
+          <aside className="research-sidebar" aria-label="Research workspace">
+            <select aria-label="Workspace section" value={activeView}
+              onChange={event => navigate(event.target.value as ViewId)}>
+              {sections.map(group => <optgroup key={group.group} label={group.group}>
+                {group.items.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
+              </optgroup>)}
+            </select>
+            <nav className="research-steps" aria-label="Research tools">
+              {sections.map(group => <div key={group.group}>
+                <p>{group.group}</p>
+                {group.items.map(item => (
+                  <button key={item.id} type="button" onClick={() => navigate(item.id)}
+                    aria-current={activeView === item.id ? "page" : undefined}>
+                    {item.label}
+                  </button>
+                ))}
+              </div>)}
             </nav>
           </aside>
         )}
         <main className="main-content" id="main-content">
-          <div key={selectedRunId + activeView}>{renderContent()}</div>
-          {index >= 0 && <div className="research-pager">
-            {previous && <button type="button" className="button" onClick={() => navigate(previous.id)}>← Previous · {previous.label}</button>}
-            {next && <button type="button" className="button button-primary" onClick={() => navigate(next.id)}>Next · {next.label} →</button>}
-          </div>}
+          {Array.from(new Set([...visited, activeView])).map(view => (
+            <div key={selectedRunId + view} hidden={view !== activeView}>
+              {renderContent(view)}
+            </div>
+          ))}
         </main>
       </div>
 

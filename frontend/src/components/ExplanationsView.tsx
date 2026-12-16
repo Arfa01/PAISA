@@ -138,10 +138,8 @@ export function ExplanationsView({ client, comparisonId, initialModel }: { clien
               ? firstModelId
               : `${firstModelId} to ${lastModelId}`}
           </p>
-          <h1 id="explanations-title">What influenced {model.model_id}?</h1>
-          <p className="view-description">
-            Start with the inputs that mattered most across the test period. Choose a date below to see what pushed that day’s prediction up or down.
-          </p>
+          <h1 id="explanations-title">Feature attribution</h1>
+
         </div>
         <label className="field-control" htmlFor="explanation-model-select">
           <span>Model</span>
@@ -163,7 +161,92 @@ export function ExplanationsView({ client, comparisonId, initialModel }: { clien
         {data.disclaimer}
       </aside>
 
-      <details className="research-evidence"><summary>Explanation method and source runs</summary>
+      <section className="panel" aria-labelledby="global-importance-title">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">
+              Across all {formatInteger(data.row_count)} days · {modelMethodLabel}
+            </p>
+            <h2 id="global-importance-title">{model.model_id} · Global feature importance</h2>
+          </div>
+          <p>
+            Share of the model&apos;s total attribution, averaged over every explained
+            day. A large share means the input moved this model&apos;s output a lot,
+            in either direction.
+          </p>
+        </div>
+        <ImportanceBars features={model.features.slice(0, TOP_FEATURES)} />
+      </section>
+
+      <section className="panel" aria-labelledby="local-explanation-title">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">One prediction · {modelMethodLabel}</p>
+            <h2 id="local-explanation-title">{model.model_id} · Local attribution</h2>
+          </div>
+          <label className="field-control" htmlFor="explanation-date-select">
+            <span>Target date</span>
+            <select
+              id="explanation-date-select"
+              value={targetDate}
+              onChange={(event) => setTargetDate(event.target.value)}
+            >
+              {[...data.target_dates].reverse().map((date) => (
+                <option key={date} value={date}>{date}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {local.loading ? (
+          <p role="status">Loading {targetDate}…</p>
+        ) : local.error ? (
+          <p role="alert">{local.error}</p>
+        ) : local.data ? (
+          <LocalWaterfall explanation={local.data} />
+        ) : null}
+      </section>
+
+      <section className="panel" aria-labelledby="cross-model-title">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">Agreement</p>
+            <h2 id="cross-model-title">
+              Feature rankings across {data.models.length} models
+            </h2>
+          </div>
+          <p>Rank 1 is the input with the largest average attribution for that model.</p>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Input</th>
+                {data.models.map((item) => (
+                  <th scope="col" key={item.model_id}>{item.model_id}</th>
+                ))}
+                <th scope="col">Rank spread</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.cross_model.map((row) => (
+                <tr key={row.feature_name}>
+                  <th scope="row" className="table-primary" title={row.feature_name}>{featureLabel(row.feature_name)}</th>
+                  {data.models.map((item) => {
+                    const rank = row.ranks[item.model_id];
+                    return (
+                      <td key={item.model_id} className={rank !== undefined && rank <= 3 ? "shap-top-rank" : undefined}>
+                        {rank ?? "—"}
+                      </td>
+                    );
+                  })}
+                  <td>{row.rank_range}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section className="panel" aria-labelledby="explanation-context-title">
         <div className="section-heading">
           <div>
@@ -199,93 +282,6 @@ export function ExplanationsView({ client, comparisonId, initialModel }: { clien
           </div>
           <div><dt>SHAP version</dt><dd>{data.shap_version}</dd></div>
         </dl>
-      </section>
-
-      </details>
-      <section className="panel" aria-labelledby="global-importance-title">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">
-              Across all {formatInteger(data.row_count)} days · {modelMethodLabel}
-            </p>
-            <h2 id="global-importance-title">What {model.model_id} relies on most</h2>
-          </div>
-          <p>
-            Share of the model&apos;s total attribution, averaged over every explained
-            day. A large share means the input moved this model&apos;s output a lot,
-            in either direction.
-          </p>
-        </div>
-        <ImportanceBars features={model.features.slice(0, TOP_FEATURES)} />
-      </section>
-
-      <section className="panel" aria-labelledby="local-explanation-title">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">One prediction · {modelMethodLabel}</p>
-            <h2 id="local-explanation-title">How {model.model_id} reached one day&apos;s answer</h2>
-          </div>
-          <label className="field-control" htmlFor="explanation-date-select">
-            <span>Target date</span>
-            <select
-              id="explanation-date-select"
-              value={targetDate}
-              onChange={(event) => setTargetDate(event.target.value)}
-            >
-              {[...data.target_dates].reverse().map((date) => (
-                <option key={date} value={date}>{date}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {local.loading ? (
-          <p role="status">Loading {targetDate}…</p>
-        ) : local.error ? (
-          <p role="alert">{local.error}</p>
-        ) : local.data ? (
-          <LocalWaterfall explanation={local.data} />
-        ) : null}
-      </section>
-
-      <section className="panel" aria-labelledby="cross-model-title">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">Agreement</p>
-            <h2 id="cross-model-title">
-              Do all {data.models.length} models rely on the same inputs?
-            </h2>
-          </div>
-          <p>Rank 1 is the input with the largest average attribution for that model.</p>
-        </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Input</th>
-                {data.models.map((item) => (
-                  <th scope="col" key={item.model_id}>{item.model_id}</th>
-                ))}
-                <th scope="col">Rank spread</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.cross_model.map((row) => (
-                <tr key={row.feature_name}>
-                  <th scope="row" className="table-primary" title={row.feature_name}>{featureLabel(row.feature_name)}</th>
-                  {data.models.map((item) => {
-                    const rank = row.ranks[item.model_id];
-                    return (
-                      <td key={item.model_id} className={rank !== undefined && rank <= 3 ? "shap-top-rank" : undefined}>
-                        {rank ?? "—"}
-                      </td>
-                    );
-                  })}
-                  <td>{row.rank_range}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
       </section>
 
       <section className="panel notice-panel" aria-labelledby="explanation-limits-title">

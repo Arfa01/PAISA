@@ -1,5 +1,4 @@
 import { render, screen, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -13,7 +12,7 @@ import { ModelComparisonView } from "./ModelComparisonView";
 import { PortfolioComparisonView } from "./PortfolioComparisonView";
 
 describe("model comparison leaderboard", () => {
-  it("separates prediction scores from portfolios and loads charts on demand", async () => {
+  it("separates prediction scores from portfolios and shows charts immediately", async () => {
     const data = makeCoreRunData();
     render(<ModelComparisonView models={data.models} summary={data.summary} />);
 
@@ -25,8 +24,6 @@ describe("model comparison leaderboard", () => {
     }
     expect(screen.getByText("Validation selected")).toBeVisible();
     expect(screen.queryByText("Best simulated model portfolio")).toBeNull();
-    expect(screen.queryByTestId("plotly-chart")).toBeNull();
-    await userEvent.click(screen.getByText("Compare accuracy and F1 in charts"));
     expect(await screen.findAllByTestId("plotly-chart")).toHaveLength(2);
   });
 
@@ -60,8 +57,6 @@ describe("model comparison leaderboard", () => {
     ).toHaveTextContent(COMPARISON_ID);
     const m5Row = within(table).getByRole("row", { name: /M-005/ });
     expect(within(m5Row).getByText("Validation selected")).toBeInTheDocument();
-    expect(screen.queryByTestId("plotly-chart")).toBeNull();
-    await userEvent.click(screen.getByText("Compare accuracy and F1 in charts"));
     expect(await screen.findAllByTestId("plotly-chart")).toHaveLength(2);
   });
 });

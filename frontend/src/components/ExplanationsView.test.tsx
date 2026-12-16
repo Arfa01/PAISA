@@ -150,7 +150,7 @@ describe("ExplanationsView", () => {
     expect(within(selector).getAllByRole("option")).toHaveLength(6);
     expect(screen.getByText(LSTM_RUN_ID)).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "Do all 6 models rely on the same inputs?" }),
+      screen.getByRole("heading", { name: "Feature rankings across 6 models" }),
     ).toBeInTheDocument();
 
     const table = screen.getByRole("table");
@@ -159,7 +159,7 @@ describe("ExplanationsView", () => {
     }
 
     await user.selectOptions(selector, "M-005");
-    expect(await screen.findByText("What M-005 relies on most")).toBeInTheDocument();
+    expect(await screen.findByText("M-005 · Global feature importance")).toBeInTheDocument();
     expect(screen.getByText("Expected Gradients (LSTM)")).toBeInTheDocument();
     expect(await screen.findByRole("img", { name: /Expected Gradients \(LSTM\) waterfall/ })).toBeVisible();
     expect(screen.getByText(/within numerical tolerance/)).toBeVisible();

@@ -1,6 +1,5 @@
 import type { CoreRunData, UnifiedComparisonData } from "../api/types";
 import { formatDate, formatInteger, formatNumber, formatPercent, formatPkr, humanize } from "../utils/format";
-import { Evidence } from "./Evidence";
 
 interface RunProps {
   matching?: boolean;
@@ -18,9 +17,7 @@ export function OverviewView({ data, unified, matching }: RunProps) {
   return (
     <>
       <header className="research-lead">
-        <p className="eyebrow">01 / Data &amp; features</p>
-        <h1>What went into the {detail.symbol} study?</h1>
-        <p>Each model predicts whether the next session will close above the current close.</p>
+        <h1>{detail.symbol} · Run overview</h1>
         <div className="research-facts">
           <div><span>Price history</span><strong>{formatDate(period.start)} – {formatDate(period.end)}</strong></div>
           <div><span>Data source</span><strong>{humanize(summary.training_data.provider)}</strong></div>
@@ -31,7 +28,7 @@ export function OverviewView({ data, unified, matching }: RunProps) {
         </div>
       </header>
       {summary.warnings.length > 0 && <p className="scope-note">{summary.warnings.join(" ")}</p>}
-      <details className="research-evidence"><summary>Run identifiers and limitations</summary>
+      <section className="panel"><h2>Run metadata</h2>
         <dl className="metadata-grid">
           <div><dt>Analysis run</dt><dd className="identifier">{detail.run_id}</dd></div>
           <div><dt>Completed</dt><dd>{formatDate(summary.completed_at)}</dd></div>
@@ -43,7 +40,7 @@ export function OverviewView({ data, unified, matching }: RunProps) {
         <p>{summary.target_interpretation}</p>
         <p>{summary.selection_policy}</p>
         {summary.limitations.map(item => <p key={item}>{item}</p>)}
-      </details>
+      </section>
     </>
   );
 }
@@ -59,32 +56,30 @@ export function TrainingView({ data, unified }: RunProps) {
   return (
     <>
       <header className="research-lead">
-        <p className="eyebrow">02 / Model training</p>
-        <h1>{chosen} was selected before testing</h1>
-        <p>Models learn from earlier sessions. Validation selects one model. The later test period measures how well it generalizes.</p>
+        <h1>Training splits</h1>
         <div className="research-facts">
-          <div><span>01 · Training (baseline)</span><strong>{formatInteger(split?.train_count)} observations</strong></div>
-          <div><span>02 · Validation</span><strong>{formatInteger(validation?.common_count ?? split?.validation_count)} observations</strong>
+          <div><span>Training (baseline)</span><strong>{formatInteger(split?.train_count)} observations</strong></div>
+          <div><span>Validation</span><strong>{formatInteger(validation?.common_count ?? split?.validation_count)} observations</strong>
             {validation && <small>{formatDate(validation.target_start)} – {formatDate(validation.target_end)}</small>}</div>
-          <div><span>03 · Held-out test</span><strong>{formatInteger(test?.common_count ?? split?.test_count)} observations</strong>
+          <div><span>Held-out test</span><strong>{formatInteger(test?.common_count ?? split?.test_count)} observations</strong>
             <small>{formatDate((test ?? detail.evaluation_dates).target_start)} – {formatDate((test ?? detail.evaluation_dates).target_end)}</small></div>
         </div>
       </header>
       <section className="panel">
         <h2>Model candidates</h2>
         <p>{winner?.criterion ?? summary.selection_policy}</p>
-        <div className="candidate-grid">
-          {rows.map(row => <div key={row.variant_id} className={row.variant_id === chosen ? "chosen" : ""}>
-            <strong>{row.variant_id}</strong> {humanize(row.algorithm)}
-            {row.variant_id === chosen && <small>Selected</small>}
-          </div>)}
-        </div>
+        <div className="table-wrap"><table><thead><tr><th>Model</th><th>Algorithm</th><th>Registered ID</th><th>Selection</th></tr></thead><tbody>
+          {rows.map(row => <tr key={row.variant_id}>
+            <td>{row.variant_id}</td><td>{humanize(row.algorithm)}</td>
+            <td className="identifier">{row.registered_model_id}</td>
+            <td>{row.variant_id === chosen ? <strong>Selected</strong> : "—"}</td>
+          </tr>)}
+        </tbody></table></div>
       </section>
-      <Evidence title="Training references and registered models">
+      <section className="panel"><h2>Training references</h2>
         <p>Baseline training run · {detail.model_training_run_id}</p>
         <p>Feature dates · {formatDate(summary.training_data.actual_feature_start)} – {formatDate(summary.training_data.actual_feature_end)}</p>
-        {rows.map(row => <p key={row.variant_id}>{row.variant_id} · {row.registered_model_id}</p>)}
-      </Evidence>
+      </section>
     </>
   );
 }

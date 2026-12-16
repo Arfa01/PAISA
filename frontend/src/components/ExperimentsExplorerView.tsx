@@ -272,12 +272,8 @@ export function ExperimentsExplorerView({ client, initialStock = "" }: { client:
             Experiments explorer · {pack.dimensions.models.length} models ·{" "}
             {pack.dimensions.arms.length} input versions
           </p>
-          <h1>Compare every experiment variation on the same days</h1>
-          <p className="view-lead">
-            Filter by stock, model, input version, target label, and walk-forward
-            period. Every figure is loaded from a SHA-256-verified pack with
-            baselines and date-block bootstrap significance beside each result.
-          </p>
+          <h1>Walk-forward experiments</h1>
+          <p className="view-lead">Independent study · Filters apply to this experiment only.</p>
         </div>
         {runsList && runsList.runs.length > 1 ? (
           <div className="control-group">
@@ -307,7 +303,7 @@ export function ExperimentsExplorerView({ client, initialStock = "" }: { client:
         <div
           style={{
             display: "grid",
-            gridTemplateColumns: "repeat(auto-fit, minmax(185px, 1fr))",
+            gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
             gap: "0.85rem",
           }}
         >

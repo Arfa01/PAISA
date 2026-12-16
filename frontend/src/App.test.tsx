@@ -38,19 +38,21 @@ describe("PAISA dashboard shell", () => {
 
     expect(
       await screen.findByRole("heading", {
-        name: "What went into the OGDC study?",
+        name: "OGDC · Run overview",
       }),
     ).toBeInTheDocument();
     const main = screen.getByRole("main");
     expect(within(main).getAllByText(RUN_ID).length).toBeGreaterThanOrEqual(1);
     expect(await within(main).findByText("Selected on validation")).toBeVisible();
     expect(client.getHistoricalPrices).not.toHaveBeenCalled();
-    const sidebar = screen.getByRole("complementary", { name: "Research stages" });
-    expect(within(sidebar).getByRole("navigation")).toHaveAccessibleName("Research pipeline");
+    expect(screen.queryByRole("button", { name: /Next|Previous/ })).toBeNull();
+    expect(main.querySelector("details")).toBeNull();
+    const sidebar = screen.getByRole("complementary", { name: "Research workspace" });
+    expect(within(sidebar).getByRole("navigation")).toHaveAccessibleName("Research tools");
     expect(within(sidebar).queryByRole("button", { name: "Operations" })).toBeNull();
     expect(screen.getByText("Test feature dates")).toBeInTheDocument();
     expect(screen.getByText("Test target dates")).toBeInTheDocument();
-    expect(within(screen.getByRole("navigation")).getAllByRole("button")).toHaveLength(5);
+    expect(within(screen.getByRole("navigation")).getAllByRole("button")).toHaveLength(11);
 
     const disclaimer = screen.getByRole("note", {
       name: "Simulation disclaimer",
@@ -123,7 +125,7 @@ describe("PAISA dashboard shell", () => {
 
     expect(
       await screen.findByRole("heading", {
-        name: "What went into the OGDC study?",
+        name: "OGDC · Run overview",
       }),
     ).toBeInTheDocument();
     expect(signals).toHaveLength(2);
@@ -160,7 +162,7 @@ describe("PAISA dashboard shell", () => {
       name: "No immutable vertical-slice results are available.",
     });
     const modelsButton = screen.getByRole("button", {
-      name: /03\s*Evaluation/,
+      name: "Model scores",
     });
     expect(modelsButton).toBeEnabled();
     await user.click(modelsButton);
@@ -184,7 +186,7 @@ describe("PAISA dashboard shell", () => {
 
     await screen.findByRole("alert");
     await user.click(
-      screen.getByRole("button", { name: /03\s*Evaluation/ }),
+      screen.getByRole("button", { name: "Model scores" }),
     );
     expect(
       await screen.findByRole("heading", { name: "Unified Six-Model Comparison" }),
@@ -205,7 +207,7 @@ describe("PAISA dashboard shell", () => {
     render(<App client={client} />);
 
     await screen.findByRole("heading", {
-      name: "What went into the OGDC study?",
+      name: "OGDC · Run overview",
     });
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Analysis run" }),
@@ -222,7 +224,7 @@ describe("PAISA dashboard shell", () => {
     expect((await within(main).findAllByText(OTHER_RUN_ID)).length).toBeGreaterThanOrEqual(1);
     expect(
       within(main).getByRole("heading", {
-        name: "What went into the OGDC study?",
+        name: "OGDC · Run overview",
       }),
     ).toBeInTheDocument();
   });
@@ -268,10 +270,9 @@ describe("PAISA dashboard shell", () => {
     render(<App client={client} />);
 
     await screen.findByRole("heading", {
-      name: "What went into the OGDC study?",
+      name: "OGDC · Run overview",
     });
-    await user.click(screen.getByRole("button", { name: /05\s*Predictions/ }));
-    await user.click(await screen.findByText(/Historical backtest ·/));
+    await user.click(screen.getByRole("button", { name: "Backtests" }));
 
     expect(
       await screen.findByRole("img", {
@@ -304,9 +305,9 @@ describe("PAISA dashboard shell", () => {
     render(<App client={client} />);
 
     await screen.findByRole("heading", {
-      name: "What went into the OGDC study?",
+      name: "OGDC · Run overview",
     });
-    await user.click(screen.getByText("Prices & news archive"));
+    await user.click(screen.getByRole("button", { name: "Prices & news" }));
 
     expect(
       await screen.findByRole("img", {
@@ -350,9 +351,9 @@ describe("PAISA dashboard shell", () => {
     render(<App client={client} />);
 
     await screen.findByRole("heading", {
-      name: "What went into the OGDC study?",
+      name: "OGDC · Run overview",
     });
-    await user.click(screen.getByText("Prices & news archive"));
+    await user.click(screen.getByRole("button", { name: "Prices & news" }));
     await waitFor(() =>
       expect(client.getHistoricalPrices).toHaveBeenCalledWith(
         RUN_ID,
@@ -366,7 +367,7 @@ describe("PAISA dashboard shell", () => {
       OTHER_RUN_ID,
     );
     await within(screen.getByRole("main")).findAllByText(OTHER_RUN_ID);
-    await user.click(screen.getByText("Prices & news archive"));
+    await user.click(screen.getByRole("button", { name: "Prices & news" }));
 
     await waitFor(() =>
       expect(client.getHistoricalPrices).toHaveBeenLastCalledWith(
@@ -386,9 +387,9 @@ describe("PAISA dashboard shell", () => {
     render(<App client={client} />);
 
     await screen.findByRole("heading", {
-      name: "What went into the OGDC study?",
+      name: "OGDC · Run overview",
     });
-    await user.click(screen.getByText("Prices & news archive"));
+    await user.click(screen.getByRole("button", { name: "Prices & news" }));
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Historical price API unavailable");
@@ -549,9 +550,9 @@ describe("PAISA dashboard shell", () => {
     expect(await within(screen.getByRole("main")).findByText(COMPARISON_ID)).toBeInTheDocument();
     expect(within(screen.getByRole("main")).getByText("M-005")).toBeVisible();
     const sidebar = screen.getByRole("navigation");
-    await user.click(screen.getByRole("button", { name: /Next · Training/ }));
-    expect(screen.getByText("M-005 was selected before testing")).toBeVisible();
-    await user.click(within(sidebar).getByRole("button", { name: /03\s*Evaluation/ }));
+    await user.click(screen.getByRole("button", { name: "Training" }));
+    expect(screen.getByRole("row", { name: /M-005.*Selected/ })).toBeVisible();
+    await user.click(within(sidebar).getByRole("button", { name: "Model scores" }));
     expect(screen.queryByLabelText("Comparison run")).not.toBeInTheDocument();
     const modelTable = await screen.findByRole("table", {
       name: "Validation and test prediction metrics by model",
@@ -562,13 +563,12 @@ describe("PAISA dashboard shell", () => {
 
     expect(screen.queryByRole("table", { name: "Model portfolio and benchmark performance metrics" })).toBeNull();
     expect(screen.queryByText("Lowest-fee model portfolio")).toBeNull();
-    await user.click(screen.getByText(/Full six-model report/));
+    await user.click(screen.getByRole("button", { name: "Full comparison" }));
     expect(await screen.findByText("Lowest-fee model portfolio")).toBeVisible();
     expect(screen.getByText("Best shared project holdout F1")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Validation-only selection" })).toBeVisible();
     expect(screen.getByText("Any model beat buy-and-hold?")).toBeVisible();
-    await user.click(within(sidebar).getByRole("button", { name: /05\s*Predictions/ }));
-    await user.click(screen.getByText(/Historical backtest ·/));
+    await user.click(within(sidebar).getByRole("button", { name: "Backtests" }));
     const portfolioTable = await screen.findByRole("table", {
       name: "Model portfolio and benchmark performance metrics",
     });
@@ -581,11 +581,14 @@ describe("PAISA dashboard shell", () => {
     );
     expect(eightTraceCharts.length).toBeGreaterThanOrEqual(2);
 
-    await user.click(screen.getByText(/Experiment settings, trades/));
+    await user.click(screen.getByRole("button", { name: "Trades & balances" }));
     const selector = await screen.findByRole("combobox", { name: "Experiment" });
     expect(within(selector).getAllByRole("option")).toHaveLength(6);
     await user.selectOptions(selector, "experiment-m-005");
     expect(await screen.findByText("registered-m-005")).toBeInTheDocument();
+    await user.click(within(sidebar).getByRole("button", { name: "Training" }));
+    await user.click(within(sidebar).getByRole("button", { name: "Trades & balances" }));
+    expect(screen.getByRole("combobox", { name: "Experiment" })).toHaveValue("experiment-m-005");
     expect(extendedClient.getUnifiedExperiment).toHaveBeenLastCalledWith(
       COMPARISON_ID,
       "experiment-m-005",
@@ -619,16 +622,16 @@ describe("PAISA dashboard shell", () => {
     render(<App client={client} />);
 
     await screen.findByRole("heading", {
-      name: "What went into the OGDC study?",
+      name: "OGDC · Run overview",
     });
 
-    await user.click(screen.getByText("Data sources and quality checks"));
+    await user.click(screen.getByRole("button", { name: "Data sources" }));
     expect(
       await screen.findByRole("heading", { name: /Interpretation limits/i }),
     ).toBeInTheDocument();
 
 
-    await user.click(screen.getByText("Prices & news archive"));
+    await user.click(screen.getByRole("button", { name: "Prices & news" }));
     expect(
       await screen.findByText("OGDC reports higher production"),
     ).toBeInTheDocument();

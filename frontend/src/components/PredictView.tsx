@@ -76,10 +76,8 @@ export function PredictView({ client, symbol, comparisonId, matching }: PredictV
       <header className="view-header view-header--with-control">
         <div>
           <p className="eyebrow">Validation-selected model</p>
-          <h1 id="predict-title">Predictions &amp; backtests</h1>
-          <p className="view-description">
-            Review the saved forecast and its date, then compare past predictions with actual closes and simulated portfolio results.
-          </p>
+          <h1 id="predict-title">Predictions</h1>
+
         </div>
         {symbol ? <strong>{symbol}</strong> : <form
           className="field-control"
@@ -319,7 +317,7 @@ function SelectedPredictionResult({
             </label>
           ) : null}
         </div>
-        <details className="research-evidence"><summary>Model, dates and verification</summary>
+
         <dl className="metadata-grid">
           <div>
             <dt>Selected model</dt>
@@ -370,10 +368,9 @@ function SelectedPredictionResult({
             </dd>
           </div>
         </dl>
-        </details>
+
       </section>
 
-      <details className="research-evidence"><summary>Forecast accuracy against simple rules</summary>
       <section className="panel" aria-labelledby="predict-baselines-title">
         <div className="section-heading">
           <div>
@@ -392,7 +389,6 @@ function SelectedPredictionResult({
         />
       </section>
 
-      </details>
       <section className="panel" aria-labelledby="predict-local-explanation-title">
         <div className="section-heading">
           <div>

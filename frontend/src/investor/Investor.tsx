@@ -8,6 +8,7 @@ import { Prediction } from "./Prediction";
 import { Performance } from "./Performance";
 import { News } from "./News";
 import { Replay } from "./Replay";
+import { HowItWorks } from "./HowItWorks";
 import "./investor.css";
 
 const pages = [
@@ -150,6 +151,7 @@ function Stock({ client, symbol, page, discovery, showPerformance }: ClientProps
           <aside><Prediction client={client} result={prediction} brief /></aside>
         </div>
         <News symbol={symbol} articles={news} brief />
+        <HowItWorks />
       </>}
       {page === "predictions" && <>
         <Prediction client={client} result={prediction} />

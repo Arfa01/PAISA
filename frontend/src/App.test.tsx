@@ -556,8 +556,11 @@ describe("PAISA dashboard shell", () => {
     expect(charts[0]).toHaveAttribute("data-trace-count", "8");
     expect(charts[1]).toHaveAttribute("data-trace-count", "8");
 
-    // 08 Experiment detail allows selecting M-005 (LSTM) and loads unified detail.
-    await user.click(screen.getByRole("button", { name: /Experiment detail/ }));
+    // 05 Experiments merges Variation explorer with Experiment detail drill-down (no separate sidebar tab).
+    const sidebar = screen.getByRole("navigation");
+    expect(within(sidebar).queryByRole("button", { name: /Experiment detail/ })).not.toBeInTheDocument();
+    await user.click(within(sidebar).getByRole("button", { name: /05\s*Experiments/ }));
+    await user.click(screen.getByRole("button", { name: "Experiment detail" }));
     const selector = await screen.findByRole("combobox", { name: "Experiment" });
     expect(within(selector).getAllByRole("option")).toHaveLength(6);
     await user.selectOptions(selector, "experiment-m-005");

@@ -1341,34 +1341,58 @@ tbody tr:hover { background: #fbfcf8; }
 .research-admin { background: transparent; color: white; border: 1px solid #47635b; padding: 10px 16px; border-radius: 8px; cursor: pointer; }
 .research-admin:hover { background: var(--ink-700); }
 #research-start:focus { outline: none; }
+.research-workspace {
+  display: grid;
+  grid-template-columns: clamp(205px, 18vw, 250px) minmax(0, 1fr);
+  min-height: calc(100vh - 132px);
+}
+.research-sidebar { background: var(--ink-900); }
+#stage-toggle { display: none; }
 .research-steps {
-  display: flex;
-  background: white;
-  padding: 0 max(4vw, 20px);
-  border-bottom: 1px solid var(--ink-200);
-  justify-content: center;
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: 6px;
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
+  padding: 28px 12px;
+}
+.research-steps p {
+  margin: 0 12px 12px;
+  color: #a6beb6;
+  font-size: .69rem;
+  letter-spacing: .12em;
+  font-weight: 700;
+  text-transform: uppercase;
 }
 .research-steps button {
   display: flex;
   align-items: center;
-  justify-content: center;
   gap: 10px;
-  padding: 16px 8px;
-  flex: 1 1 auto;
-  max-width: 280px;
-  background: white;
+  padding: 14px 10px;
+  background: transparent;
+  text-align: left;
   border: 0;
-  border-bottom: 3px solid transparent;
-  font-size: .87rem;
-  font-weight: 650;
-  color: var(--ink-600);
+  border-radius: 9px;
+  line-height: 1.4;
+  font-size: .86rem;
+  font-weight: 600;
+  color: #d4e3de;
   cursor: pointer;
 }
-.research-steps span { font-size: .73rem; background: var(--ink-100); padding: 6px; border-radius: 50%; }
-.research-steps button:hover { background: var(--paper); }
-.research-steps [aria-current] { color: var(--ink-950); border-color: #14725d; }
-.research-steps [aria-current] span { background: var(--lime); }
-.research-shell .main-content { max-width: 1240px; margin: auto; padding: 24px 4vw 50px; }
+.research-steps span {
+  display: grid;
+  place-items: center;
+  flex: 0 0 28px;
+  height: 28px;
+  font-size: .72rem;
+  background: #25463e;
+  border-radius: 50%;
+}
+.research-steps button:hover { background: var(--ink-700); }
+.research-steps button[aria-current] { color: var(--ink-950); background: var(--lime); }
+.research-steps [aria-current] span { background: var(--ink-900); color: white; }
+.research-shell .main-content { max-width: 1240px; margin: 0 auto; padding: 24px clamp(16px, 2.5vw, 40px) 50px; }
 .research-shell .pipeline-stage { gap: 14px; }
 .research-lead { background: var(--ink-900); border-radius: 16px; color: white; padding: clamp(20px, 2.2vw, 32px); }
 .research-lead .eyebrow { color: var(--lime); }
@@ -1397,14 +1421,28 @@ tbody tr:hover { background: #fbfcf8; }
   .research-shell .topbar { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; }
   .research-shell .run-control { width: 100%; grid-template-columns: minmax(0,1fr); order: 3; }
   .research-shell .run-control label { grid-row: auto; }
-  .research-steps { padding: 0 6px; }
-  .research-steps button { flex: 1 1 20%; flex-direction: column; font-size: .74rem; padding: 9px 2px; gap: 4px; }
+  .research-workspace { display: block; }
+  #stage-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 14px 18px;
+    border: 0;
+    background: var(--ink-900);
+    color: white;
+    font-size: .88rem;
+    cursor: pointer;
+  }
+  #stage-toggle span { color: var(--lime); font-weight: 650; }
+  #stage-toggle[aria-expanded="false"] + .research-steps { display: none; }
+  .research-steps { position: static; padding: 8px 12px 14px; }
+  .research-steps p { display: none; }
+  .research-steps button { padding: 8px 10px; }
 }
 @media (max-width: 550px) {
   .research-shell .topbar { padding: 12px; gap: 10px; }
   .research-shell .brand-name { font-size: .86rem; letter-spacing: .08em; }
-  .research-steps { display: grid; grid-template-columns: repeat(5,1fr); align-items: stretch; }
-  .research-steps button { min-width: 0; font-size: .69rem; overflow-wrap: anywhere; justify-content: flex-start; }
   .research-facts div { flex-basis: 100%; }
   .research-evidence { padding-inline: 12px; }
   .research-shell .main-content { padding: 12px 12px 70px; }

@@ -11,6 +11,7 @@ interface RunProps {
 export function OverviewView({ data, unified, matching }: RunProps) {
   const { detail, summary } = data;
   const period = detail.data_date_range;
+  const test = unified?.commonDateContract.shared_project_holdout ?? detail.evaluation_dates;
   const winner = unified?.summary.reported_outcomes.validation_selected_model.variant_id
     ?? summary.best_validation_prediction_model.model_id;
   const comparedModelIds = unified?.detail.models.map(model => model.variant_id) ?? detail.model_variants;
@@ -33,9 +34,14 @@ export function OverviewView({ data, unified, matching }: RunProps) {
       <details className="research-evidence"><summary>Run identifiers and limitations</summary>
         <dl className="metadata-grid">
           <div><dt>Analysis run</dt><dd className="identifier">{detail.run_id}</dd></div>
+          <div><dt>Completed</dt><dd>{formatDate(summary.completed_at)}</dd></div>
+          <div><dt>Data source mode</dt><dd>{humanize(detail.source_mode)}</dd></div>
+          <div><dt>Test feature dates</dt><dd>{formatDate(test.feature_start)} – {formatDate(test.feature_end)}</dd></div>
+          <div><dt>Test target dates</dt><dd>{formatDate(test.target_start)} – {formatDate(test.target_end)}</dd></div>
           {unified && <div><dt>Comparison</dt><dd className="identifier">{unified.detail.comparison_id}</dd></div>}
         </dl>
         <p>{summary.target_interpretation}</p>
+        <p>{summary.selection_policy}</p>
         {summary.limitations.map(item => <p key={item}>{item}</p>)}
       </details>
     </>
@@ -93,6 +99,7 @@ export function SimulationRules({ data }: RunProps) {
             <h2 id="assumptions-title">Shared experiment assumptions</h2>
           </div>
         </div>
+        <p>{data.summary.portfolio_return_interpretation}</p>
         <dl className="metadata-grid assumptions-grid">
           <div>
             <dt>Initial cash per portfolio</dt>

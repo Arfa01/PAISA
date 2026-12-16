@@ -45,7 +45,11 @@ describe("PAISA dashboard shell", () => {
     expect(within(main).getAllByText(RUN_ID).length).toBeGreaterThanOrEqual(1);
     expect(await within(main).findByText("Selected on validation")).toBeVisible();
     expect(client.getHistoricalPrices).not.toHaveBeenCalled();
-    expect(screen.getByRole("navigation")).toHaveAccessibleName("Research pipeline");
+    const sidebar = screen.getByRole("complementary", { name: "Research stages" });
+    expect(within(sidebar).getByRole("navigation")).toHaveAccessibleName("Research pipeline");
+    expect(within(sidebar).queryByRole("button", { name: "Operations" })).toBeNull();
+    expect(screen.getByText("Test feature dates")).toBeInTheDocument();
+    expect(screen.getByText("Test target dates")).toBeInTheDocument();
     expect(within(screen.getByRole("navigation")).getAllByRole("button")).toHaveLength(5);
 
     const disclaimer = screen.getByRole("note", {
@@ -557,6 +561,12 @@ describe("PAISA dashboard shell", () => {
     }
 
     expect(screen.queryByRole("table", { name: "Model portfolio and benchmark performance metrics" })).toBeNull();
+    expect(screen.queryByText("Lowest-fee model portfolio")).toBeNull();
+    await user.click(screen.getByText(/Full six-model report/));
+    expect(await screen.findByText("Lowest-fee model portfolio")).toBeVisible();
+    expect(screen.getByText("Best shared project holdout F1")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Validation-only selection" })).toBeVisible();
+    expect(screen.getByText("Any model beat buy-and-hold?")).toBeVisible();
     await user.click(within(sidebar).getByRole("button", { name: /05\s*Predictions/ }));
     await user.click(screen.getByText(/Historical backtest ·/));
     const portfolioTable = await screen.findByRole("table", {

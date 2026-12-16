@@ -159,12 +159,14 @@ export function App({
   const [activeView, setActiveView] = useState<ViewId>(
     startsAtExplanations ? "explanations" : "data",
   );
+  const [menuOpen, setMenuOpen] = useState(false);
   const [lastStage, setLastStage] = useState<ViewId>("data");
   const index = stages.findIndex(stage => stage.id === activeView);
   const previous = stages[index - 1];
   const next = stages[index + 1];
   function navigate(view: ViewId) {
     if (view === "operations") setLastStage(activeView);
+    setMenuOpen(false);
     setActiveView(view);
     document.getElementById("research-start")?.focus();
     if (document.documentElement.scrollTop) window.scrollTo(0, 0);
@@ -708,15 +710,30 @@ export function App({
           {activeView === "operations" ? "← Research" : "Operations"}
         </button>
       </header>
-      <div id="research-start" tabIndex={-1}>
-        {activeView !== "operations" && <nav className="research-steps" aria-label="Research pipeline">
-          {stages.map((stage, i) => (
-            <button key={stage.id} type="button" onClick={() => navigate(stage.id)}
-              aria-current={activeView === stage.id ? "step" : undefined}>
-              <span>0{i + 1}</span>{stage.label}
+      <div id="research-start" tabIndex={-1} className={index >= 0 ? "research-workspace" : undefined}>
+        {index >= 0 && (
+          <aside className="research-sidebar" aria-label="Research stages"
+            onKeyDown={event => {
+              if (event.key === "Escape" && menuOpen) {
+                setMenuOpen(false);
+                document.getElementById("stage-toggle")?.focus();
+              }
+            }}>
+            <button id="stage-toggle" type="button" aria-controls="research-nav"
+              aria-expanded={menuOpen} onClick={() => setMenuOpen(open => !open)}>
+              <span>☰ &nbsp; Stages</span> {stages[index]?.label}
             </button>
-          ))}
-        </nav>}
+            <nav id="research-nav" className="research-steps" aria-label="Research pipeline">
+              <p>Research pipeline</p>
+              {stages.map((stage, i) => (
+                <button key={stage.id} type="button" onClick={() => navigate(stage.id)}
+                  aria-current={activeView === stage.id ? "step" : undefined}>
+                  <span>0{i + 1}</span>{stage.label}
+                </button>
+              ))}
+            </nav>
+          </aside>
+        )}
         <main className="main-content" id="main-content">
           <div key={selectedRunId + activeView}>{renderContent()}</div>
           {index >= 0 && <div className="research-pager">

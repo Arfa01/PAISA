@@ -5,12 +5,15 @@ OGDC vertical-slice results from the real PAISA API.
 
 ## Research workspace
 
-Open `/research` and choose an analysis run. The picker shows each stock and
+Open `/research` and choose an analysis run. Use the left sidebar to change
+stages. On narrow screens, open **Stages** to show the same vertical menu.
+The picker shows each stock and
 the recorded dates. The evaluation periods are fixed by the saved results.
 
 1. **Data & features** shows coverage, input context, price history and news.
 2. **Training** shows the candidates, split counts and validation selection.
-3. **Evaluation** compares predictions on held-out dates. The separate
+3. **Evaluation** compares predictions on held-out dates. Expand the full
+   six-model report for benchmarks, fees and confusion matrices. The separate
    walk-forward study has its own stock, period and input filters.
 4. **Explainability** loads evidence for the linked comparison and starts with
    its selected model when available. The `#explanations` link opens this step.

@@ -24,8 +24,8 @@ export function ModelsPipelineView({ data, unified }: {
         <p>{baseline != null && <>Repeating the previous direction scored {formatPercent(baseline)}. </>}Balanced accuracy gives equal weight to rising and non-rising days.</p>
       </header>
       <ModelComparisonView models={data.models} summary={data.summary} unified={unified} />
-      {unified && <Evidence title="Test dates, confusion matrices and verification">
-        <UnifiedComparisonResults data={unified} diagnosticsOnly />
+      {unified && <Evidence title="Full six-model report · benchmarks, fees and confusion matrices">
+        <UnifiedComparisonResults data={unified} />
       </Evidence>}
     </>
   );

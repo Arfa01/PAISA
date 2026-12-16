@@ -51,3 +51,6 @@ data/sentiment_model_cache/**
 .DS_Store
 .vscode/
 .idea/
+
+# Local agent instructions
+/AGENTS.md

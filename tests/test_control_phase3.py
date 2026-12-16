@@ -147,6 +147,7 @@ def test_refresh_prices_and_forecast_handler_end_to_end(tmp_path: Path) -> None:
             "forecast_id": forecast_id,
             "ticker": "OGDC",
             "latest_data_date": "2026-12-14",
+            "data_provider": "pypsx_api",
             "estimated_next_session_date": "2026-12-15",
             "generated_at": "2026-12-14T11:35:00+00:00",
             "selected_model": {
@@ -848,3 +849,29 @@ def test_refresh_news_fails_when_every_source_fails(
     monkeypatch.setattr(worker, "_run_fixed_script", fake_run)
     with pytest.raises(RuntimeError, match="All enabled news sources failed"):
         worker._default_refresh_news_handler(ctx)
+
+def test_existing_forecast_with_unknown_provider_does_not_block_a_rebuild(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+
+    from paisa.control import worker as worker_module
+    from paisa.experiments import selected_forecast
+
+    (tmp_path / "forecasts" / "FCT-20261215-113006-OGDC").mkdir(parents=True)
+    ctx = SimpleNamespace(
+        runs_root=tmp_path,
+        store=SimpleNamespace(get_active_pointer=lambda name: None),
+    )
+
+    def fake_verify(provider: str):
+        return lambda *args, **kwargs: {
+            "ticker": "OGDC",
+            "latest_data_date": "2026-12-15",
+            "data_provider": provider,
+        }
+
+    monkeypatch.setattr(selected_forecast, "verify_forecast_pack", fake_verify("unknown"))
+    assert worker_module._has_verified_forecast(ctx, "OGDC", "2026-12-15") is False
+    monkeypatch.setattr(selected_forecast, "verify_forecast_pack", fake_verify("pypsx_api"))
+    assert worker_module._has_verified_forecast(ctx, "OGDC", "2026-12-15") is True

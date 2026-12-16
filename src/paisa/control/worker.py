@@ -447,6 +447,8 @@ def _has_verified_forecast(ctx: JobContext, ticker: str, latest_date: str) -> bo
             forecast = verify_forecast_pack(candidate, expected_comparison_id=comparison_id)
         except (ValueError, OSError):
             continue
+        if forecast.get("data_provider") in (None, "", "unknown"):
+            continue  # Packs without a price provider fail API verification; rebuild them.
         if forecast["ticker"] == ticker and forecast["latest_data_date"] == latest_date:
             return True
     return False

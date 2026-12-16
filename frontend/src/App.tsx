@@ -17,11 +17,10 @@ import type {
   VerticalSliceSummaryResponse,
 } from "./api/types";
 import type { AuthSession } from "./api/controlSchemas";
-import { ExperimentView } from "./components/ExperimentView";
-import { ExperimentsExplorerView } from "./components/ExperimentsExplorerView";
 import { ExplanationsView } from "./components/ExplanationsView";
 import { HistoricalView } from "./components/HistoricalView";
 import { LoginView } from "./components/LoginView";
+import { MergedExperimentsView } from "./components/MergedExperimentsView";
 import { ModelComparisonView } from "./components/ModelComparisonView";
 import { OperationsView } from "./components/OperationsView";
 import { OverviewView } from "./components/OverviewView";
@@ -129,7 +128,6 @@ type ViewId =
   | "history"
   | "models"
   | "portfolios"
-  | "experiment"
   | "provenance"
   | "operations";
 
@@ -142,9 +140,8 @@ const NAVIGATION: Array<{ id: ViewId; label: string; short: string }> = [
   { id: "history", label: "Historical OGDC", short: "06" },
   { id: "models", label: "Model comparison", short: "07" },
   { id: "portfolios", label: "Portfolio comparison", short: "08" },
-  { id: "experiment", label: "Experiment detail", short: "09" },
-  { id: "provenance", label: "Data & limitations", short: "10" },
-  { id: "operations", label: "Operations", short: "11" },
+  { id: "provenance", label: "Data & limitations", short: "09" },
+  { id: "operations", label: "Operations", short: "10" },
 ];
 
 interface AppProps {
@@ -469,7 +466,43 @@ export function App({
       return <PredictView client={client} />;
     }
     if (activeView === "experiments") {
-      return <ExperimentsExplorerView client={client} />;
+      const useUnifiedExperiments =
+        Boolean(activeUnified && activeUnifiedExperiments) &&
+        typeof client.getUnifiedExperiment === "function";
+      return (
+        <MergedExperimentsView
+          client={client}
+          runId={selectedRunId}
+          experiments={
+            useUnifiedExperiments && activeUnifiedExperiments
+              ? activeUnifiedExperiments
+              : visibleCore?.experiments ?? null
+          }
+          comparisonId={
+            useUnifiedExperiments && activeUnified
+              ? activeUnified.detail.comparison_id
+              : null
+          }
+          dateWindow={
+            useUnifiedExperiments && activeUnified
+              ? {
+                  targetStart:
+                    activeUnified.commonDateContract.shared_project_holdout
+                      .target_start,
+                  targetEnd:
+                    activeUnified.commonDateContract.shared_project_holdout
+                      .target_end,
+                  commonCount:
+                    activeUnified.commonDateContract.shared_project_holdout
+                      .common_count,
+                }
+              : null
+          }
+          detailLoading={runs.loading || core.loading}
+          detailError={runs.error ?? core.error}
+          onRetryDetail={runs.error ? retryRuns : retryCore}
+        />
+      );
     }
     if (activeView === "operations") {
       return (
@@ -579,42 +612,6 @@ export function App({
             loading={unifiedState.loading || portfolioSeries.loading || !scopeMatches}
             error={scopeMatches ? portfolioSeries.error : null}
             sourceMeta={sourceMeta}
-          />
-        );
-      }
-      case "experiment": {
-        const useUnifiedExperiments =
-          Boolean(activeUnified && activeUnifiedExperiments) &&
-          typeof client.getUnifiedExperiment === "function";
-        return (
-          <ExperimentView
-            client={client}
-            runId={selectedRunId}
-            experiments={
-              useUnifiedExperiments && activeUnifiedExperiments
-                ? activeUnifiedExperiments
-                : visibleCore.experiments
-            }
-            comparisonId={
-              useUnifiedExperiments && activeUnified
-                ? activeUnified.detail.comparison_id
-                : null
-            }
-            dateWindow={
-              useUnifiedExperiments && activeUnified
-                ? {
-                    targetStart:
-                      activeUnified.commonDateContract.shared_project_holdout
-                        .target_start,
-                    targetEnd:
-                      activeUnified.commonDateContract.shared_project_holdout
-                        .target_end,
-                    commonCount:
-                      activeUnified.commonDateContract.shared_project_holdout
-                        .common_count,
-                  }
-                : null
-            }
           />
         );
       }

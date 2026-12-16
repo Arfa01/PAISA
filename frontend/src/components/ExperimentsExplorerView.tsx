@@ -83,6 +83,14 @@ export function ExperimentsExplorerView({ client }: { client: PaisaApiClient }) 
   const [testPeriod, setTestPeriod] = useState("");
 
   useEffect(() => {
+    if (typeof client.listExperimentComparisons !== "function") {
+      setPackState({
+        data: null,
+        loading: false,
+        error: "No verified experiment comparison pack is available on the API.",
+      });
+      return;
+    }
     const controller = new AbortController();
     setPackState({ data: null, loading: true, error: null });
     client

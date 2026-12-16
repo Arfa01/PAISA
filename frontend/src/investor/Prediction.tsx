@@ -4,6 +4,7 @@ import type { SelectedPredictionResponse } from "../api/types";
 import { formatDate, formatInteger, formatPercent, humanize } from "../utils/format";
 import { useForecastStatus } from "../utils/forecastTime";
 import { forecast, names } from "./data";
+import { FactorChart } from "./FactorChart";
 import { useResource } from "./useResource";
 import { State, type Resource } from "./resource";
 
@@ -16,8 +17,9 @@ const features: Record<string, string> = {
   rsi_14: "Relative strength index (14 sessions)", macd_line: "MACD trend line",
   macd_signal: "MACD signal line", macd_hist: "MACD histogram",
 };
-function label(key: string) {
-  if (Object.hasOwn(features, key)) return features[key];
+function label(key: string): string {
+  const mapped = features[key];
+  if (mapped !== undefined) return mapped;
   return humanize(key).replace(/^Close Lag (\d+)$/, "Closing price $1 sessions ago")
     .replace(/^Ma (\d+)$/, "$1-session moving average")
     .replace(/^Return Volatility (\d+)$/, "$1-session return volatility");
@@ -68,21 +70,20 @@ function Explanation({ result, client }: Props & { client: PaisaApiClient }) {
       next.feature_date === data.feature_date && next.target_date === data.target_date &&
       next.selected_model.variant_id === data.selected_model.variant_id ? next.local_explanation : null;
   }, [client, data]), requested && !!data);
-  const local = requested ? refresh.data : data?.local_explanation;
-  const rows = local?.top_contributions.slice(0, 3) ?? [];
+  const verifiedForecast = data?.mode === "forecast" && data.verification_status === "PASS";
+  const local = verifiedForecast ? (requested ? refresh.data : data.local_explanation) : null;
+  const hasContributions = Boolean(local && local.contributions.length > 0);
   return <section className="iv-card iv-factors">
     <h2>Standout factors</h2>
-    {rows.length ? <>
-      <p>Largest effects on the higher-close probability, in percentage points (pp). Values as of {formatDate(data?.feature_date)}.</p>
-      <dl>{rows.map(item => <div key={item.rank}>
-        <dt>{label(item.feature_name)}<small>{featureValue(item.feature_name, item.feature_value)} · {item.feature_name.startsWith("ma_")
-          ? "Average closing price" : item.feature_name.startsWith("close_lag_") ? "Earlier session close" : "Model input"}</small></dt>
-        <dd className={item.shap_value > 0 ? "gain" : item.shap_value < 0 ? "loss" : ""}>
-          {item.shap_value > 0 ? "Raised +" : item.shap_value < 0 ? "Lowered −" : "No change "}{Math.abs(item.shap_value * 100).toLocaleString("en-US", {maximumSignificantDigits: 4})} pp
-        </dd>
-      </div>)}</dl>
-      <small>{local?.explainer_method} · {data?.selected_model.algorithm === "lstm" && "Each effect spans the full input window. "}These effects describe the model. They cannot establish why prices moved.</small>
-    </> : <State name="Forecast explanation" resource={!data ? result : requested ? refresh :
+    {verifiedForecast && local && hasContributions ? (
+      <FactorChart
+        explanation={local}
+        featureDate={data.feature_date}
+        algorithm={data.selected_model.algorithm}
+        formatFeatureLabel={label}
+        formatFeatureValue={featureValue}
+      />
+    ) : <State name="Forecast explanation" resource={!verifiedForecast ? result : requested ? refresh :
       {status: "unavailable", data: null, retry: () => setRequested(true)}} />}
   </section>;
 }

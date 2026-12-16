@@ -69,6 +69,29 @@
 .investor .iv-factors dt { font-weight: 650; color: #142e34; }
 .iv-factors dt small { margin-top: 4px; }
 .investor .iv-factors dd { margin-top: 10px; text-align: left; font-size: 17px; }
+.iv-factor-head { flex-wrap: wrap; align-items: center; }
+.iv-factor-head p { margin: 4px 0; }
+.iv-factor-summary { background: #f4f8f8; border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; font-size: 14px; color: #142e34; margin: 12px 0; }
+.iv-factor-legend { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin: 8px 0 12px; }
+.iv-factor-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.iv-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.iv-swatch--up { background: #0d8a68; }
+.iv-swatch--down { background: #c9475a; }
+.iv-factor-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.iv-factor-row { display: grid; grid-template-columns: minmax(170px, 1.35fr) minmax(140px, 2fr) minmax(120px, 0.85fr); align-items: center; gap: 12px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.iv-factor-meta strong { display: block; font-size: 14px; font-weight: 650; color: #142e34; }
+.iv-factor-meta small { font-size: 12px; }
+.iv-factor-track { display: grid; grid-template-columns: 1fr 2px 1fr; align-items: center; height: 18px; background: #f4f7f8; border-radius: 6px; padding: 2px 4px; }
+.iv-factor-half { display: flex; align-items: center; height: 100%; min-width: 0; }
+.iv-factor-half--neg { justify-content: flex-end; }
+.iv-factor-half--pos { justify-content: flex-start; }
+.iv-factor-axis { width: 2px; height: 100%; background: #9db2b8; }
+.iv-factor-bar { display: block; height: 12px; min-width: 2px; border-radius: 3px; }
+.iv-factor-bar--up { background: #0d8a68; }
+.iv-factor-bar--down { background: #c9475a; }
+.iv-factor-delta { text-align: right; font-weight: 650; font-size: 13px; white-space: nowrap; }
+.iv-factor-actions { margin: 14px 0 10px; }
+.iv-factor-note { margin-top: 10px; }
 .iv-state { display: flex; gap: 12px; align-items: center; justify-content: space-between; color: #435d60; font-size: 14px; margin: 14px 0 4px; }
 .iv-state button { flex-shrink: 0; }
 .investor button:hover { background: #edf7f5; }
@@ -142,6 +165,8 @@
 }
 @media(max-width: 820px) {
   .iv-factors dl,.iv-highlights { grid-template-columns: minmax(0,1fr); }
+  .iv-factor-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .iv-factor-delta { text-align: left; }
   .iv-stock { align-items: start; flex-direction: column; padding: 24px 0; }
   .iv-quote { text-align: left; }
   .iv-quote div { display: inline-block; margin-right: 10px; }

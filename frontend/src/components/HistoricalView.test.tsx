@@ -100,6 +100,7 @@ describe("HistoricalView", () => {
     expect(client.getHistoricalPrices).toHaveBeenCalledWith(
       RUN_ID,
       expect.any(AbortSignal),
+      "OGDC",
     );
     expect(priceTraces.map((trace) => trace.name)).toEqual(["OGDC close"]);
     expect(priceTraces[0]?.x).toEqual([
@@ -205,6 +206,7 @@ describe("HistoricalView", () => {
       expect(client.getHistoricalPrices).toHaveBeenLastCalledWith(
         OTHER_RUN_ID,
         expect.any(AbortSignal),
+      "OGDC",
       ),
     );
     expect(client.getHistoricalPrices).toHaveBeenCalledTimes(2);

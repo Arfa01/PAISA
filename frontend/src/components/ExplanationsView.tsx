@@ -1,6 +1,7 @@
+import { featureLabel } from "../utils/featureLabel";
 import { useEffect, useMemo, useState } from "react";
 
-import { apiErrorMessage, type PaisaApiClient } from "../api/client";
+import { ApiError, apiErrorMessage, type PaisaApiClient } from "../api/client";
 import type { ExplanationDetail, LocalExplanation } from "../api/schemas";
 import { formatInteger, formatNumber } from "../utils/format";
 
@@ -27,13 +28,13 @@ function formatAlgorithmLabel(algorithm: string): string {
   return algorithm;
 }
 
-export function ExplanationsView({ client }: { client: PaisaApiClient }) {
+export function ExplanationsView({ client, comparisonId, initialModel }: { client: PaisaApiClient; comparisonId?: string; initialModel?: string }) {
   const [detail, setDetail] = useState<AsyncState<ExplanationDetail>>({
     ...idle(),
     loading: true,
   });
   const [reload, setReload] = useState(0);
-  const [modelId, setModelId] = useState("M-001");
+  const [modelId, setModelId] = useState(initialModel ?? "M-001");
   const [targetDate, setTargetDate] = useState("");
   const [local, setLocal] = useState<AsyncState<LocalExplanation>>(idle);
 
@@ -42,13 +43,19 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
     setDetail({ data: null, loading: true, error: null });
     client
       .listExplanationRuns(controller.signal)
-      .then((list) => {
+      .then(async (list) => {
         const runId = list.default_run_id ?? list.runs[0]?.run_id;
-        if (!runId) throw new Error("No verified SHAP explanation run is available yet.");
-        return client.getExplanations(runId, controller.signal);
+        if (!runId) throw new ApiError("No verified SHAP explanation run is available yet.", "http", 404);
+        const ids = new Set([runId, ...list.runs.map(run => run.run_id)]);
+        for (const id of ids) {
+          if (controller.signal.aborted) return;
+          const result = await client.getExplanations(id, controller.signal);
+          if (!comparisonId || result.sources.unified_comparison === comparisonId) return result;
+        }
+        throw new ApiError("No verified explanation matches the selected comparison.", "http", 404);
       })
       .then((data) => {
-        if (controller.signal.aborted) return;
+        if (!data || controller.signal.aborted) return;
         setDetail({ data, loading: false, error: null });
         setModelId((current) =>
           data.models.some((item) => item.model_id === current)
@@ -63,7 +70,7 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
         }
       });
     return () => controller.abort();
-  }, [client, reload]);
+  }, [client, reload, comparisonId]);
 
   const runId = detail.data?.run_id;
   useEffect(() => {
@@ -131,17 +138,8 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
               ? firstModelId
               : `${firstModelId} to ${lastModelId}`}
           </p>
-          <h1 id="explanations-title">
-            {hasLstm
-              ? `Why all ${data.models.length} models predicted what they did`
-              : "Why the tree models predicted what they did"}
-          </h1>
-          <p className="view-description">
-            For each prediction, attributions split the model&apos;s probability of an up day
-            into a share for every input (Tree SHAP for tree models; Expected Gradients summed
-            across the 20-session window for LSTMs). Positive values pushed that probability
-            higher, negative values pushed it lower.
-          </p>
+          <h1 id="explanations-title">Feature attribution</h1>
+
         </div>
         <label className="field-control" htmlFor="explanation-model-select">
           <span>Model</span>
@@ -162,6 +160,92 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
       <aside className="disclaimer" aria-label="Academic simulation disclaimer">
         {data.disclaimer}
       </aside>
+
+      <section className="panel" aria-labelledby="global-importance-title">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">
+              Across all {formatInteger(data.row_count)} days · {modelMethodLabel}
+            </p>
+            <h2 id="global-importance-title">{model.model_id} · Global feature importance</h2>
+          </div>
+          <p>
+            Share of the model&apos;s total attribution, averaged over every explained
+            day. A large share means the input moved this model&apos;s output a lot,
+            in either direction.
+          </p>
+        </div>
+        <ImportanceBars features={model.features.slice(0, TOP_FEATURES)} />
+      </section>
+
+      <section className="panel" aria-labelledby="local-explanation-title">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">One prediction · {modelMethodLabel}</p>
+            <h2 id="local-explanation-title">{model.model_id} · Local attribution</h2>
+          </div>
+          <label className="field-control" htmlFor="explanation-date-select">
+            <span>Target date</span>
+            <select
+              id="explanation-date-select"
+              value={targetDate}
+              onChange={(event) => setTargetDate(event.target.value)}
+            >
+              {[...data.target_dates].reverse().map((date) => (
+                <option key={date} value={date}>{date}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        {local.loading ? (
+          <p role="status">Loading {targetDate}…</p>
+        ) : local.error ? (
+          <p role="alert">{local.error}</p>
+        ) : local.data ? (
+          <LocalWaterfall explanation={local.data} />
+        ) : null}
+      </section>
+
+      <section className="panel" aria-labelledby="cross-model-title">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">Agreement</p>
+            <h2 id="cross-model-title">
+              Feature rankings across {data.models.length} models
+            </h2>
+          </div>
+          <p>Rank 1 is the input with the largest average attribution for that model.</p>
+        </div>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Input</th>
+                {data.models.map((item) => (
+                  <th scope="col" key={item.model_id}>{item.model_id}</th>
+                ))}
+                <th scope="col">Rank spread</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.cross_model.map((row) => (
+                <tr key={row.feature_name}>
+                  <th scope="row" className="table-primary" title={row.feature_name}>{featureLabel(row.feature_name)}</th>
+                  {data.models.map((item) => {
+                    const rank = row.ranks[item.model_id];
+                    return (
+                      <td key={item.model_id} className={rank !== undefined && rank <= 3 ? "shap-top-rank" : undefined}>
+                        {rank ?? "—"}
+                      </td>
+                    );
+                  })}
+                  <td>{row.rank_range}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       <section className="panel" aria-labelledby="explanation-context-title">
         <div className="section-heading">
@@ -200,92 +284,6 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
         </dl>
       </section>
 
-      <section className="panel" aria-labelledby="global-importance-title">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">
-              Across all {formatInteger(data.row_count)} days · {modelMethodLabel}
-            </p>
-            <h2 id="global-importance-title">What {model.model_id} relies on most</h2>
-          </div>
-          <p>
-            Share of the model&apos;s total attribution, averaged over every explained
-            day. A large share means the input moved this model&apos;s output a lot,
-            in either direction.
-          </p>
-        </div>
-        <ImportanceBars features={model.features.slice(0, TOP_FEATURES)} />
-      </section>
-
-      <section className="panel" aria-labelledby="local-explanation-title">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">One prediction · {modelMethodLabel}</p>
-            <h2 id="local-explanation-title">How {model.model_id} reached one day&apos;s answer</h2>
-          </div>
-          <label className="field-control" htmlFor="explanation-date-select">
-            <span>Target date</span>
-            <select
-              id="explanation-date-select"
-              value={targetDate}
-              onChange={(event) => setTargetDate(event.target.value)}
-            >
-              {[...data.target_dates].reverse().map((date) => (
-                <option key={date} value={date}>{date}</option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {local.loading ? (
-          <p role="status">Loading {targetDate}…</p>
-        ) : local.error ? (
-          <p role="alert">{local.error}</p>
-        ) : local.data ? (
-          <LocalWaterfall explanation={local.data} />
-        ) : null}
-      </section>
-
-      <section className="panel" aria-labelledby="cross-model-title">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">Agreement</p>
-            <h2 id="cross-model-title">
-              Do all {data.models.length} models rely on the same inputs?
-            </h2>
-          </div>
-          <p>Rank 1 is the input with the largest average attribution for that model.</p>
-        </div>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Input</th>
-                {data.models.map((item) => (
-                  <th scope="col" key={item.model_id}>{item.model_id}</th>
-                ))}
-                <th scope="col">Rank spread</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data.cross_model.map((row) => (
-                <tr key={row.feature_name}>
-                  <th scope="row" className="table-primary">{row.feature_name}</th>
-                  {data.models.map((item) => {
-                    const rank = row.ranks[item.model_id];
-                    return (
-                      <td key={item.model_id} className={rank !== undefined && rank <= 3 ? "shap-top-rank" : undefined}>
-                        {rank ?? "—"}
-                      </td>
-                    );
-                  })}
-                  <td>{row.rank_range}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
       <section className="panel notice-panel" aria-labelledby="explanation-limits-title">
         <p className="eyebrow">Read with care</p>
         <h2 id="explanation-limits-title">Limitations</h2>
@@ -299,9 +297,9 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
 
 function ImportanceBars({ features }: { features: ExplanationDetail["models"][number]["features"] }) {
   const rowHeight = 30;
-  const labelWidth = 150;
+  const labelWidth = 295;
   const plotWidth = 520;
-  const max = Math.max(...features.map((item) => item.share_of_total_absolute_attribution));
+  const max = Math.max(Number.EPSILON, ...features.map((item) => item.share_of_total_absolute_attribution));
   return (
     <figure className="shap-chart">
       <svg
@@ -319,7 +317,7 @@ function ImportanceBars({ features }: { features: ExplanationDetail["models"][nu
               </title>
               <rect x={0} y={y} width={labelWidth + plotWidth + 70} height={rowHeight} fill="transparent" />
               <text x={labelWidth - 10} y={y + 19} textAnchor="end" className="shap-label">
-                {item.feature_name}
+                {featureLabel(item.feature_name)}
               </text>
               <rect x={labelWidth} y={y + 7} width={width} height={16} rx={4} fill={UP} />
               <text x={labelWidth + width + 8} y={y + 19} className="shap-value">

@@ -188,7 +188,7 @@ export function UnifiedComparisonView({ client }: UnifiedComparisonViewProps) {
   );
 }
 
-function UnifiedComparisonResults({ data }: { data: UnifiedComparisonData }) {
+export function UnifiedComparisonResults({ data }: { data: UnifiedComparisonData }) {
   const { detail, summary, validationMetrics, predictionMetrics, portfolioMetrics } =
     data;
   const validationByModel = new Map<

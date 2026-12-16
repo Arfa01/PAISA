@@ -113,7 +113,7 @@ it("opens research directly and on remount with its own navigation", async () =>
   const {mount} = setup("/research");
   for (let i=0;i<2;i++) {
     const view = mount();
-    expect(await screen.findByRole("heading",{name:/PAISA — Predictive/})).toBeVisible();
+    expect(await screen.findByRole("heading",{name:/OGDC · Run overview/})).toBeVisible();
     expect(screen.getByRole("link",{name:/Investor platform/})).toHaveAttribute("href","/");
     expect(screen.queryByRole("navigation",{name:"Investor sections"})).toBeNull();
     view.unmount();
@@ -124,8 +124,8 @@ it("clears the research explanations fragment when navigating away", async () =>
   const { client, mount, user } = setup("/research#explanations");
   Object.assign(client, { listExplanationRuns: vi.fn().mockResolvedValue({ runs: [] }) });
   mount();
-  expect(await screen.findByRole("button", { name: /Explanations/, current: "page" })).toBeVisible();
-  await user.click(screen.getByRole("button", { name: /Overview/ }));
+  expect(await screen.findByRole("button", { name: /Explainability/, current: "page" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Run overview" }));
   expect(window.location.hash).toBe("");
   expect(window.location.pathname).toBe("/research");
 });

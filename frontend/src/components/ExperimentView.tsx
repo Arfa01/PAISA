@@ -90,15 +90,13 @@ function PageControls({
   offset,
   total,
   loading,
-  onPrevious,
-  onNext,
+  onOffset,
 }: {
   label: string;
   offset: number;
   total: number;
   loading: boolean;
-  onPrevious: () => void;
-  onNext: () => void;
+  onOffset: (offset: number) => void;
 }) {
   const first = total === 0 ? 0 : offset + 1;
   const last = Math.min(offset + PAGE_SIZE, total);
@@ -107,26 +105,15 @@ function PageControls({
       <p aria-live="polite">
         Rows {formatInteger(first)}–{formatInteger(last)} of {formatInteger(total)}
       </p>
-      <div className="pagination__actions">
-        <button
-          aria-label={`${label}: previous page`}
-          className="button button--secondary"
-          type="button"
-          disabled={loading || offset === 0}
-          onClick={onPrevious}
-        >
-          Previous
-        </button>
-        <button
-          aria-label={`${label}: next page`}
-          className="button button--secondary"
-          type="button"
-          disabled={loading || offset + PAGE_SIZE >= total}
-          onClick={onNext}
-        >
-          Next
-        </button>
-      </div>
+      <select aria-label={label + " row range"} value={offset}
+        disabled={loading || total <= PAGE_SIZE}
+        onChange={event => onOffset(Number(event.target.value))}>
+        {Array.from({ length: Math.ceil(total / PAGE_SIZE) }, (_, i) => (
+          <option key={i} value={i * PAGE_SIZE}>
+            {formatInteger(i * PAGE_SIZE + 1)}–{formatInteger(Math.min(total, (i + 1) * PAGE_SIZE))}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }
@@ -767,10 +754,7 @@ export function ExperimentView({
           offset={tradeOffset}
           total={visibleTrades?.total ?? 0}
           loading={tradesLoading}
-          onPrevious={() =>
-            setTradeOffset((offset) => Math.max(0, offset - PAGE_SIZE))
-          }
-          onNext={() => setTradeOffset((offset) => offset + PAGE_SIZE)}
+          onOffset={setTradeOffset}
         />
       </article>
 
@@ -832,10 +816,7 @@ export function ExperimentView({
           offset={snapshotOffset}
           total={visibleSnapshots?.total ?? 0}
           loading={snapshotsLoading}
-          onPrevious={() =>
-            setSnapshotOffset((offset) => Math.max(0, offset - PAGE_SIZE))
-          }
-          onNext={() => setSnapshotOffset((offset) => offset + PAGE_SIZE)}
+          onOffset={setSnapshotOffset}
         />
       </article>
     </section>

@@ -12,7 +12,7 @@ import { ModelComparisonView } from "./ModelComparisonView";
 import { PortfolioComparisonView } from "./PortfolioComparisonView";
 
 describe("model comparison leaderboard", () => {
-  it("renders every model metric and distinguishes the two ranking criteria", () => {
+  it("separates prediction scores from portfolios and shows charts immediately", async () => {
     const data = makeCoreRunData();
     render(<ModelComparisonView models={data.models} summary={data.summary} />);
 
@@ -22,15 +22,12 @@ describe("model comparison leaderboard", () => {
     for (const modelId of ["M-001", "M-002", "M-003", "M-004"]) {
       expect(within(table).getByRole("row", { name: new RegExp(modelId) })).toBeInTheDocument();
     }
-    expect(screen.getByText("Validation-selected prediction model")).toBeInTheDocument();
-    expect(screen.getByText("Best simulated model portfolio")).toBeInTheDocument();
-    expect(screen.getByText("Different criteria:").closest("p")).toHaveTextContent(
-      "M-001 was selected using validation prediction quality",
-    );
-    expect(screen.getAllByTestId("plotly-chart")).toHaveLength(2);
+    expect(screen.getByText("Validation selected")).toBeVisible();
+    expect(screen.queryByText("Best simulated model portfolio")).toBeNull();
+    expect(await screen.findAllByTestId("plotly-chart")).toHaveLength(2);
   });
 
-  it("renders all six models on common dates when unified comparison data is provided", () => {
+  it("renders all six models on common dates when unified comparison data is provided", async () => {
     const data = makeCoreRunData();
     const unified = makeUnifiedComparisonData();
     unified.summary.reported_outcomes.validation_selected_model = {
@@ -60,7 +57,7 @@ describe("model comparison leaderboard", () => {
     ).toHaveTextContent(COMPARISON_ID);
     const m5Row = within(table).getByRole("row", { name: /M-005/ });
     expect(within(m5Row).getByText("Validation selected")).toBeInTheDocument();
-    expect(screen.getAllByTestId("plotly-chart")).toHaveLength(2);
+    expect(await screen.findAllByTestId("plotly-chart")).toHaveLength(2);
   });
 });
 describe("portfolio comparison leaderboard", () => {

@@ -11,6 +11,7 @@ import type {
   AuthSession,
   SystemFreshness,
 } from "../api/controlSchemas";
+import { LoginView } from "./LoginView";
 
 interface OperationsViewProps {
   client: PaisaApiClient;
@@ -49,6 +50,42 @@ const JOB_BUTTONS: ReadonlyArray<{
     description: "Offline rebuild & SHA-256 verification of EXP-* pack.",
   },
 ];
+
+function OperationsAccess({ client, authSession, onSessionChange }: OperationsViewProps) {
+  const [checking, setChecking] = useState(true);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function recover() {
+      try {
+        const session = await client.getAuthSession(signal);
+        if (!signal.aborted) onSessionChange(session);
+      } catch {
+        // A missing session must still allow an administrator to sign in here.
+      } finally {
+        if (!signal.aborted) setChecking(false);
+      }
+    }
+    void recover();
+    return () => controller.abort();
+  }, [client, onSessionChange]);
+
+  if (checking) return <p role="status">Checking your session…</p>;
+  if (authSession?.auth_configured === false) {
+    return <p role="alert">Set up the administrator account on the PAISA server to use Operations.</p>;
+  }
+  return (
+    <LoginView
+      client={client}
+      onAuthenticated={session => onSessionChange({
+        ...session,
+        auth_enabled: authSession?.auth_enabled ?? true,
+        auth_configured: true,
+      })}
+    />
+  );
+}
 
 export function OperationsView({
   client,
@@ -375,14 +412,7 @@ export function OperationsView({
       ) : null}
 
       {!isAuthed ? (
-        <section className="panel" role="status">
-          <p className="eyebrow">Admin authentication required</p>
-          <h2>Control actions are locked</h2>
-          <p>
-            Sign in with an administrator account to run jobs, promote candidate
-            models, edit PKT schedules, or update write-only API keys.
-          </p>
-        </section>
+        <OperationsAccess client={client} authSession={authSession} onSessionChange={onSessionChange} />
       ) : (
         <>
           {/* 1. Fixed Job Buttons + Live Logs */}

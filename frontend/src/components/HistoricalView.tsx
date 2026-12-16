@@ -86,7 +86,7 @@ export function HistoricalView({
     setPrices(null);
 
     void client
-      .getHistoricalPrices(detail.run_id, controller.signal)
+      .getHistoricalPrices(detail.run_id, controller.signal, detail.symbol)
       .then((response) => {
         if (current) setPrices(response);
       })
@@ -103,7 +103,7 @@ export function HistoricalView({
       current = false;
       controller.abort();
     };
-  }, [client, detail.run_id, requestVersion]);
+  }, [client, detail.run_id, detail.symbol, requestVersion]);
 
   const historicalRows = useMemo(
     () => [...(prices?.rows ?? [])].sort((left, right) => left.date.localeCompare(right.date)),
@@ -149,24 +149,24 @@ export function HistoricalView({
       {
         type: "scatter" as const,
         mode: "lines" as const,
-        name: "OGDC close",
+        name: `${detail.symbol} close`,
         x: closeRows.map((row) => row.date),
         y: closeRows.map((row) => row.value),
         customdata: closeRows.map((row) => row.label),
         line: { color: "#285b8f", width: 2 },
-        hovertemplate: "%{x}<br>Close: %{customdata}<extra>OGDC</extra>",
+        hovertemplate: `%{x}<br>Close: %{customdata}<extra>${detail.symbol}</extra>`,
       },
       ...(highRows.length > 0
         ? [
             {
               type: "scatter" as const,
               mode: "lines" as const,
-              name: "OGDC high",
+              name: `${detail.symbol} high`,
               x: highRows.map((row) => row.date),
               y: highRows.map((row) => row.value),
               customdata: highRows.map((row) => row.label),
               line: { color: "#2d7d65", dash: "dot" as const, width: 1 },
-              hovertemplate: "%{x}<br>High: %{customdata}<extra>OGDC</extra>",
+              hovertemplate: `%{x}<br>High: %{customdata}<extra>${detail.symbol}</extra>`,
             },
           ]
         : []),
@@ -175,17 +175,17 @@ export function HistoricalView({
             {
               type: "scatter" as const,
               mode: "lines" as const,
-              name: "OGDC low",
+              name: `${detail.symbol} low`,
               x: lowRows.map((row) => row.date),
               y: lowRows.map((row) => row.value),
               customdata: lowRows.map((row) => row.label),
               line: { color: "#a34a4a", dash: "dot" as const, width: 1 },
-              hovertemplate: "%{x}<br>Low: %{customdata}<extra>OGDC</extra>",
+              hovertemplate: `%{x}<br>Low: %{customdata}<extra>${detail.symbol}</extra>`,
             },
           ]
         : []),
     ],
-    [closeRows, highRows, lowRows],
+    [closeRows, highRows, lowRows, detail.symbol],
   );
 
   return (
@@ -193,7 +193,7 @@ export function HistoricalView({
       <header className="view-header">
         <div>
           <p className="eyebrow">Market history</p>
-          <h2 id="historical-heading">Historical OGDC prices</h2>
+          <h2 id="historical-heading">Historical {detail.symbol} prices</h2>
           <p className="view-description">
             Daily closing prices and volume from the selected immutable vertical-slice
             run. This is an academic simulation and not financial advice.
@@ -266,7 +266,7 @@ export function HistoricalView({
 
       {!loading && !error && prices && prices.rows.length === 0 ? (
         <div className="state-panel state-panel--empty" role="status">
-          The run-scoped price API returned no OGDC observations. No chart can be
+          The run-scoped price API returned no {detail.symbol} observations. No chart can be
           drawn, and no fixture data has been substituted.
         </div>
       ) : null}
@@ -303,7 +303,7 @@ export function HistoricalView({
             <article className="panel" aria-labelledby="close-chart-heading">
               <div className="section-heading">
                 <div>
-                  <h3 id="close-chart-heading">OGDC daily closing price</h3>
+                  <h3 id="close-chart-heading">{detail.symbol} daily closing price</h3>
                   <p>
                     Closing price in Pakistani rupees (PKR), with high and low
                     series only when the source provides them.
@@ -312,7 +312,7 @@ export function HistoricalView({
               </div>
               {closeRows.length > 0 ? (
                 <Plot
-                  ariaLabel="Line chart of OGDC daily closing prices"
+                  ariaLabel={`Line chart of ${detail.symbol} daily closing prices`}
                   config={chartConfig}
                   data={priceTraces}
                   layout={{
@@ -336,13 +336,13 @@ export function HistoricalView({
             <article className="panel" aria-labelledby="volume-chart-heading">
               <div className="section-heading">
                 <div>
-                  <h3 id="volume-chart-heading">OGDC daily trading volume</h3>
+                  <h3 id="volume-chart-heading">{detail.symbol} daily trading volume</h3>
                   <p>Reported share volume by trading date.</p>
                 </div>
               </div>
               {volumeRows.length > 0 ? (
                 <Plot
-                  ariaLabel="Bar chart of OGDC daily trading volume"
+                  ariaLabel={`Bar chart of ${detail.symbol} daily trading volume`}
                   config={chartConfig}
                   data={[
                     {
@@ -352,7 +352,7 @@ export function HistoricalView({
                       y: volumeRows.map((row) => row.volume),
                       customdata: volumeRows.map((row) => formatInteger(row.volume)),
                       marker: { color: "#7c5cbf" },
-                      hovertemplate: "%{x}<br>Volume: %{customdata}<extra>OGDC</extra>",
+                      hovertemplate: `%{x}<br>Volume: %{customdata}<extra>${detail.symbol}</extra>`,
                     },
                   ]}
                   layout={{

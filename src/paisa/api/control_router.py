@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -292,6 +293,9 @@ def logout(request: Request, response: Response) -> dict[str, Any]:
 # ---- System freshness (read-only; protected by whole-dashboard auth when enabled) ----
 
 
+_ISO_DATE_CSV_PATTERN = re.compile(r"^(\d{4}-\d{2}-\d{2})\.csv$")
+
+
 def _newest_pack_name(root_env: str, prefix: str) -> str | None:
     raw = os.getenv(root_env)
     if not raw:
@@ -307,11 +311,95 @@ def _newest_pack_name(root_env: str, prefix: str) -> str | None:
     return names[-1] if names else None
 
 
+def _read_latest_forecast_fields(forecast_pack_id: str | None) -> tuple[str | None, str | None]:
+    raw_root = os.getenv("PAISA_FORECAST_ROOT")
+    if not raw_root or not forecast_pack_id:
+        return None, None
+    forecast_file = Path(raw_root) / forecast_pack_id / "forecast.json"
+    if forecast_file.is_symlink() or not forecast_file.is_file():
+        return None, None
+    try:
+        payload = json.loads(forecast_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(payload, dict):
+        return None, None
+    latest_data_date = payload.get("latest_data_date")
+    generated_at = payload.get("generated_at")
+    return (
+        latest_data_date.strip() if isinstance(latest_data_date, str) and latest_data_date.strip() else None,
+        generated_at.strip() if isinstance(generated_at, str) and generated_at.strip() else None,
+    )
+
+
+def _latest_live_price_date() -> str | None:
+    raw_root = os.getenv("PAISA_FORECAST_ROOT")
+    if not raw_root:
+        return None
+    live_root = Path(raw_root).parent / "live_prices"
+    if live_root.is_symlink() or not live_root.is_dir():
+        return None
+    dates: list[str] = []
+    try:
+        for ticker_dir in live_root.iterdir():
+            if ticker_dir.is_symlink() or not ticker_dir.is_dir():
+                continue
+            for item in ticker_dir.iterdir():
+                if item.is_symlink() or not item.is_file():
+                    continue
+                match = _ISO_DATE_CSV_PATTERN.match(item.name)
+                if match:
+                    dates.append(match.group(1))
+    except OSError:
+        return None
+    return max(dates) if dates else None
+
+
+def _latest_news_refresh(jobs: list[dict[str, Any]]) -> str | None:
+    raw_db = os.getenv("PAISA_NEWS_DB")
+    if raw_db:
+        db_path = Path(raw_db)
+        if not db_path.is_symlink() and db_path.is_file():
+            try:
+                conn = sqlite3.connect(f"file:{db_path.resolve().as_posix()}?mode=ro", uri=True)
+                try:
+                    row = conn.execute(
+                        "SELECT MAX(COALESCE(completed_at, started_at)) "
+                        "FROM ingestion_runs WHERE status IN ('PASS', 'PARTIAL')"
+                    ).fetchone()
+                finally:
+                    conn.close()
+                if row and isinstance(row[0], str) and row[0].strip():
+                    return row[0].strip()
+            except sqlite3.Error:
+                pass
+    for job in jobs:
+        if job.get("status") == "succeeded" and job.get("job_type") == "refresh_news":
+            finished = job.get("finished_at_utc") or job.get("created_at_utc")
+            if isinstance(finished, str) and finished.strip():
+                return finished.strip()
+    return None
+
+
+def _last_successful_job(jobs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for job in jobs:
+        if job.get("status") == "succeeded":
+            return {
+                "job_id": job["job_id"],
+                "job_type": job["job_type"],
+                "finished_at_utc": job.get("finished_at_utc"),
+            }
+    return None
+
+
 @router.get("/system/freshness")
 def get_system_freshness() -> dict[str, Any]:
     store = _store()
     active_cmp = store.get_active_pointer("active_comparison")
     schedule = store.get_schedule()
+    jobs = store.list_jobs(limit=50)
+    latest_forecast_id = _newest_pack_name("PAISA_FORECAST_ROOT", "FCT-")
+    forecast_price_date, forecast_generated_at = _read_latest_forecast_fields(latest_forecast_id)
     return {
         "active_comparison_run_id": (
             active_cmp["run_id"]
@@ -319,12 +407,16 @@ def get_system_freshness() -> dict[str, Any]:
             else os.getenv("PAISA_DEFAULT_UNIFIED_COMPARISON_RUN_ID")
             or _newest_pack_name("PAISA_UNIFIED_COMPARISON_ROOT", "CMP-")
         ),
-        "latest_forecast_pack_id": _newest_pack_name("PAISA_FORECAST_ROOT", "FCT-"),
+        "latest_forecast_pack_id": latest_forecast_id,
         "latest_experiment_pack_id": _newest_pack_name(
             "PAISA_EXPERIMENT_COMPARISONS_ROOT", "EXP-"
         ),
         "schedule_enabled": schedule["enabled"],
         "daily_time_pkt": schedule["daily_time_pkt"],
+        "last_price_date": _latest_live_price_date() or forecast_price_date,
+        "last_forecast_time": forecast_generated_at,
+        "last_news_refresh": _latest_news_refresh(jobs),
+        "last_successful_job": _last_successful_job(jobs),
         "disclaimer": ACADEMIC_DISCLAIMER,
     }
 

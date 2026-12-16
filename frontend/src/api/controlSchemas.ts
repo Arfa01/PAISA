@@ -45,12 +45,22 @@ export const logoutResponseSchema = z.object({
   disclaimer,
 });
 
+export const lastSuccessfulJobSchema = z.object({
+  job_id: z.string(),
+  job_type: z.string(),
+  finished_at_utc: z.string().nullable(),
+});
+
 export const systemFreshnessSchema = z.object({
   active_comparison_run_id: z.string().nullable(),
   latest_forecast_pack_id: z.string().nullable(),
   latest_experiment_pack_id: z.string().nullable(),
   schedule_enabled: z.boolean(),
   daily_time_pkt: z.string(),
+  last_price_date: z.string().nullable().optional(),
+  last_forecast_time: z.string().nullable().optional(),
+  last_news_refresh: z.string().nullable().optional(),
+  last_successful_job: lastSuccessfulJobSchema.nullable().optional(),
   disclaimer,
 });
 

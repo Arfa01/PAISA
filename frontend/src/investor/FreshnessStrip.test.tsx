@@ -3,18 +3,28 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import type { PaisaApiClient } from "../api/client";
+import { systemFreshnessSchema } from "../api/controlSchemas";
 import { ACADEMIC_DISCLAIMER } from "../api/schemas";
 import { FreshnessStrip } from "./FreshnessStrip";
 
-function makeFreshness() {
-  return {
+function makeFreshness(overrides: Record<string, unknown> = {}) {
+  return systemFreshnessSchema.parse({
     active_comparison_run_id: "CMP-20261212-123934-OGDC-pypsx",
     latest_forecast_pack_id: "FCT-20261215-113500-OGDC",
     latest_experiment_pack_id: "EXP-20261214-120000-OGDC",
     schedule_enabled: true,
     daily_time_pkt: "16:30",
+    last_price_date: "2026-12-15",
+    last_forecast_time: "2026-12-15T11:35:00Z",
+    last_news_refresh: "2026-12-15T05:52:04Z",
+    last_successful_job: {
+      job_id: "JOB-20261215-113500-abc123",
+      job_type: "refresh_prices_and_forecast",
+      finished_at_utc: "2026-12-15T11:35:00Z",
+    },
     disclaimer: ACADEMIC_DISCLAIMER,
-  };
+    ...overrides,
+  });
 }
 
 describe("FreshnessStrip", () => {
@@ -28,49 +38,12 @@ describe("FreshnessStrip", () => {
     expect(within(region).getByText("Checking data freshness…")).toBeVisible();
   });
 
-  it("renders last price date, last forecast time, last news refresh, and last successful job", async () => {
+  it("renders all four freshness fields from /api/v1/system/freshness", async () => {
     const client = {
       getSystemFreshness: vi.fn().mockResolvedValue(makeFreshness()),
-      listAdminJobs: vi.fn().mockResolvedValue({
-        jobs: [
-          {
-            job_id: "JOB-20261215-113500-abc123",
-            job_type: "refresh_prices_and_forecast",
-            status: "succeeded",
-            trigger_source: "scheduled",
-            requested_by: "scheduler",
-            params: { ticker: "OGDC" },
-            created_at_utc: "2026-12-15T11:30:00Z",
-            started_at_utc: "2026-12-15T11:30:02Z",
-            finished_at_utc: "2026-12-15T11:35:00Z",
-            summary: { snapshots: [{ latest_data_date: "2026-12-15" }] },
-            error_message: null,
-          },
-          {
-            job_id: "JOB-20261215-054812-def456",
-            job_type: "refresh_news",
-            status: "succeeded",
-            trigger_source: "manual",
-            requested_by: "admin",
-            params: {},
-            created_at_utc: "2026-12-15T05:48:12Z",
-            started_at_utc: "2026-12-15T05:48:14Z",
-            finished_at_utc: "2026-12-15T05:52:04Z",
-            summary: { scored_run_ids: ["NEWS-20261215-054820-eca2e729"] },
-            error_message: null,
-          },
-        ],
-        disclaimer: ACADEMIC_DISCLAIMER,
-      }),
     } as unknown as PaisaApiClient;
 
-    render(
-      <FreshnessStrip
-        client={client}
-        lastPriceDate="2026-12-15"
-        lastForecastTime="2026-12-15T11:35:00Z"
-      />,
-    );
+    render(<FreshnessStrip client={client} />);
 
     const region = screen.getByRole("region", { name: "Data freshness" });
     expect(await within(region).findByText("Daily 16:30 PKT")).toBeVisible();
@@ -86,39 +59,39 @@ describe("FreshnessStrip", () => {
     ).toBeVisible();
   });
 
-  it("handles missing fields and failed jobs endpoint gracefully without inventing numbers", async () => {
+  it("shows Unavailable for null/missing fields without inventing values", async () => {
     const client = {
-      getSystemFreshness: vi.fn().mockResolvedValue({
-        active_comparison_run_id: null,
-        latest_forecast_pack_id: null,
-        latest_experiment_pack_id: null,
-        schedule_enabled: false,
-        daily_time_pkt: "16:30",
-        disclaimer: ACADEMIC_DISCLAIMER,
-      }),
-      listAdminJobs: vi.fn().mockRejectedValue(new Error("forbidden")),
+      getSystemFreshness: vi.fn().mockResolvedValue(
+        makeFreshness({
+          schedule_enabled: false,
+          last_price_date: null,
+          last_forecast_time: null,
+          last_news_refresh: null,
+          last_successful_job: null,
+        }),
+      ),
     } as unknown as PaisaApiClient;
 
     render(<FreshnessStrip client={client} />);
 
     const region = screen.getByRole("region", { name: "Data freshness" });
     expect(await within(region).findByText("Schedule paused")).toBeVisible();
-    expect(within(region).getAllByText("Not recorded")).toHaveLength(4);
+    expect(within(region).getAllByText("Unavailable")).toHaveLength(4);
   });
 
-  it("shows a non-blocking error state and recovers on Retry", async () => {
+  it("shows a non-blocking Unavailable error state and recovers on Retry", async () => {
     const user = userEvent.setup();
     const getSystemFreshness = vi
       .fn()
       .mockRejectedValueOnce(new Error("network error"))
-      .mockResolvedValueOnce(makeFreshness());
+      .mockResolvedValueOnce(makeFreshness({ last_price_date: "2026-12-14" }));
     const client = { getSystemFreshness } as unknown as PaisaApiClient;
 
-    render(<FreshnessStrip client={client} lastPriceDate="2026-12-14" />);
+    render(<FreshnessStrip client={client} />);
 
     const region = screen.getByRole("region", { name: "Data freshness" });
     expect(
-      await within(region).findByText("Data freshness status could not be loaded."),
+      await within(region).findByText("Data freshness unavailable."),
     ).toBeVisible();
 
     await user.click(within(region).getByRole("button", { name: "Retry" }));

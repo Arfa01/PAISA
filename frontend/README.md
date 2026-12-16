@@ -3,17 +3,23 @@
 This React, TypeScript, Vite, and Plotly application presents completed PAISA
 OGDC vertical-slice results from the real PAISA API.
 
-It also exposes the independently loaded Unified Six-Model Comparison view for
-completed, checksum-valid M-001 through M-006 comparison packs. The view reads
-authoritative API values and never selects a cross-criterion model, recomputes
-metrics, or loads fitted model binaries.
+## Research workspace
 
-It is a read-only presentation layer. It does not train models, create
-predictions, execute backtests or trades, recompute backend financial metrics,
-read artifacts from the filesystem, or load model binaries. API errors and
-empty responses remain visible; the running dashboard never silently replaces
-them with fixture data. All predictions, trades, benchmarks, and returns are
-academic simulations and are not financial advice.
+Open `/research` and choose an analysis run. The picker shows each stock and
+the recorded dates. The evaluation periods are fixed by the saved results.
+
+1. **Data & features** shows coverage, input context, price history and news.
+2. **Training** shows the candidates, split counts and validation selection.
+3. **Evaluation** compares predictions on held-out dates. The separate
+   walk-forward study has its own stock, period and input filters.
+4. **Explainability** loads evidence for the linked comparison and starts with
+   its selected model when available. The `#explanations` link opens this step.
+5. **Predictions & backtests** distinguishes current forecasts from past
+   sessions and simulated portfolios. A different forecast comparison is flagged.
+
+Operations is a separate workspace for authorized controls. Research views
+read existing results. They never train models or execute trades in the browser.
+All results are academic simulations and are not financial advice.
 
 ## Requirements
 
@@ -106,14 +112,11 @@ Open:
 http://127.0.0.1:5173
 ```
 
-The application loads the vertical-slice run list for the existing views. The
-Unified comparison navigation item loads its own completed comparison inventory
-only when opened, uses the API-declared default when configured, and otherwise
-uses the first deterministic completed row. It remains available when the
-vertical-slice inventory is empty or unavailable. A configured default that is
-missing or fails integrity checks is shown as an error rather than silently
-replaced. The browser never chooses a run by reading local directories and does
-not use test fixtures as a runtime fallback.
+The application matches comparison sources to the selected vertical-slice run.
+When no matching comparison is available, the run's own model metrics remain
+available. If the run inventory is empty or unavailable, Evaluation can open
+the standalone comparison inventory. The application never uses fixtures as
+a fallback for missing API results.
 
 The unified view reads these v1 resources:
 

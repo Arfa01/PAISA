@@ -1,6 +1,7 @@
+import { featureLabel } from "../utils/featureLabel";
 import { useEffect, useMemo, useState } from "react";
 
-import { apiErrorMessage, type PaisaApiClient } from "../api/client";
+import { ApiError, apiErrorMessage, type PaisaApiClient } from "../api/client";
 import type { ExplanationDetail, LocalExplanation } from "../api/schemas";
 import { formatInteger, formatNumber } from "../utils/format";
 
@@ -27,13 +28,13 @@ function formatAlgorithmLabel(algorithm: string): string {
   return algorithm;
 }
 
-export function ExplanationsView({ client }: { client: PaisaApiClient }) {
+export function ExplanationsView({ client, comparisonId, initialModel }: { client: PaisaApiClient; comparisonId?: string; initialModel?: string }) {
   const [detail, setDetail] = useState<AsyncState<ExplanationDetail>>({
     ...idle(),
     loading: true,
   });
   const [reload, setReload] = useState(0);
-  const [modelId, setModelId] = useState("M-001");
+  const [modelId, setModelId] = useState(initialModel ?? "M-001");
   const [targetDate, setTargetDate] = useState("");
   const [local, setLocal] = useState<AsyncState<LocalExplanation>>(idle);
 
@@ -42,13 +43,19 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
     setDetail({ data: null, loading: true, error: null });
     client
       .listExplanationRuns(controller.signal)
-      .then((list) => {
+      .then(async (list) => {
         const runId = list.default_run_id ?? list.runs[0]?.run_id;
-        if (!runId) throw new Error("No verified SHAP explanation run is available yet.");
-        return client.getExplanations(runId, controller.signal);
+        if (!runId) throw new ApiError("No verified SHAP explanation run is available yet.", "http", 404);
+        const ids = new Set([runId, ...list.runs.map(run => run.run_id)]);
+        for (const id of ids) {
+          if (controller.signal.aborted) return;
+          const result = await client.getExplanations(id, controller.signal);
+          if (!comparisonId || result.sources.unified_comparison === comparisonId) return result;
+        }
+        throw new ApiError("No verified explanation matches the selected comparison.", "http", 404);
       })
       .then((data) => {
-        if (controller.signal.aborted) return;
+        if (!data || controller.signal.aborted) return;
         setDetail({ data, loading: false, error: null });
         setModelId((current) =>
           data.models.some((item) => item.model_id === current)
@@ -63,7 +70,7 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
         }
       });
     return () => controller.abort();
-  }, [client, reload]);
+  }, [client, reload, comparisonId]);
 
   const runId = detail.data?.run_id;
   useEffect(() => {
@@ -131,16 +138,9 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
               ? firstModelId
               : `${firstModelId} to ${lastModelId}`}
           </p>
-          <h1 id="explanations-title">
-            {hasLstm
-              ? `Why all ${data.models.length} models predicted what they did`
-              : "Why the tree models predicted what they did"}
-          </h1>
+          <h1 id="explanations-title">What influenced {model.model_id}?</h1>
           <p className="view-description">
-            For each prediction, attributions split the model&apos;s probability of an up day
-            into a share for every input (Tree SHAP for tree models; Expected Gradients summed
-            across the 20-session window for LSTMs). Positive values pushed that probability
-            higher, negative values pushed it lower.
+            Start with the inputs that mattered most across the test period. Choose a date below to see what pushed that day’s prediction up or down.
           </p>
         </div>
         <label className="field-control" htmlFor="explanation-model-select">
@@ -163,6 +163,7 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
         {data.disclaimer}
       </aside>
 
+      <details className="research-evidence"><summary>Explanation method and source runs</summary>
       <section className="panel" aria-labelledby="explanation-context-title">
         <div className="section-heading">
           <div>
@@ -200,6 +201,7 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
         </dl>
       </section>
 
+      </details>
       <section className="panel" aria-labelledby="global-importance-title">
         <div className="section-heading">
           <div>
@@ -269,7 +271,7 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
             <tbody>
               {data.cross_model.map((row) => (
                 <tr key={row.feature_name}>
-                  <th scope="row" className="table-primary">{row.feature_name}</th>
+                  <th scope="row" className="table-primary" title={row.feature_name}>{featureLabel(row.feature_name)}</th>
                   {data.models.map((item) => {
                     const rank = row.ranks[item.model_id];
                     return (
@@ -299,9 +301,9 @@ export function ExplanationsView({ client }: { client: PaisaApiClient }) {
 
 function ImportanceBars({ features }: { features: ExplanationDetail["models"][number]["features"] }) {
   const rowHeight = 30;
-  const labelWidth = 150;
+  const labelWidth = 295;
   const plotWidth = 520;
-  const max = Math.max(...features.map((item) => item.share_of_total_absolute_attribution));
+  const max = Math.max(Number.EPSILON, ...features.map((item) => item.share_of_total_absolute_attribution));
   return (
     <figure className="shap-chart">
       <svg
@@ -319,7 +321,7 @@ function ImportanceBars({ features }: { features: ExplanationDetail["models"][nu
               </title>
               <rect x={0} y={y} width={labelWidth + plotWidth + 70} height={rowHeight} fill="transparent" />
               <text x={labelWidth - 10} y={y + 19} textAnchor="end" className="shap-label">
-                {item.feature_name}
+                {featureLabel(item.feature_name)}
               </text>
               <rect x={labelWidth} y={y + 7} width={width} height={16} rx={4} fill={UP} />
               <text x={labelWidth + width + 8} y={y + 19} className="shap-value">

@@ -7,6 +7,7 @@ import type {
   VerticalSliceSummaryResponse,
 } from "../api/types";
 import { formatDate, formatInteger, formatPercent, humanize } from "../utils/format";
+import { Evidence } from "./Evidence";
 import { Plot } from "./Plot";
 
 export interface ModelComparisonViewProps {
@@ -100,29 +101,8 @@ export function ModelComparisonView({
         test_f1: row.test_f1,
       }));
 
-  const unifiedOutcomes = unified?.summary.reported_outcomes ?? null;
-  const unifiedValidationIdentity = unified
-    ? unified.detail.models.find(
-        (model) =>
-          model.variant_id === unifiedOutcomes?.validation_selected_model.variant_id,
-      ) ?? null
-    : null;
-
-  const validationModel = unifiedOutcomes
-    ? {
-        model_id: unifiedOutcomes.validation_selected_model.variant_id,
-        algorithm: unifiedValidationIdentity?.algorithm ?? "model",
-        validation_balanced_accuracy:
-          unifiedOutcomes.validation_selected_model.balanced_accuracy,
-      }
-    : summary.best_validation_prediction_model;
-
-  const portfolioModel = unifiedOutcomes
-    ? {
-        model_id: unifiedOutcomes.best_simulated_model_portfolio.variant_id,
-        total_return: unifiedOutcomes.best_simulated_model_portfolio.total_return,
-      }
-    : summary.best_test_period_simulated_portfolio;
+  const selectedId = unified?.summary.reported_outcomes.validation_selected_model.variant_id
+    ?? summary.best_validation_prediction_model.model_id;
 
   const validationData: Data[] = [
     metricTrace(
@@ -153,18 +133,7 @@ export function ModelComparisonView({
 
   return (
     <section aria-labelledby="model-comparison-title" className="view-section">
-      <header className="view-heading">
-        <div>
-          <p className="eyebrow">Prediction evaluation</p>
-          <h2 id="model-comparison-title">Model comparison</h2>
-        </div>
-        <p>
-          Validation metrics govern model selection;{" "}
-          {unified ? "shared project holdout" : "test"} metrics report the
-          frozen models&apos; held-out performance.
-        </p>
-      </header>
-
+      <h2 id="model-comparison-title" className="sr-only">Model comparison</h2>
       {unified && validationScope && holdoutScope ? (
         <p className="supporting-copy" aria-label="Comparison run and common date windows">
           <strong>Source run:</strong>{" "}
@@ -187,36 +156,6 @@ export function ModelComparisonView({
           {formatDate(summary.evaluation_dates.target_end)}.
         </p>
       )}
-
-      <div className="selection-summary">
-        <article className="summary-card summary-card--accent">
-          <span className="summary-card__label">
-            Validation-selected prediction model
-          </span>
-          <strong>{validationModel.model_id}</strong>
-          <span>{humanize(validationModel.algorithm)}</span>
-          <small>
-            Validation balanced accuracy{" "}
-            {formatPercent(validationModel.validation_balanced_accuracy)}
-          </small>
-        </article>
-        <article className="summary-card">
-          <span className="summary-card__label">
-            Best simulated model portfolio
-          </span>
-          <strong>{portfolioModel.model_id}</strong>
-          <span>Ranked by test-period portfolio outcome</span>
-          <small>Total return {formatPercent(portfolioModel.total_return)}</small>
-        </article>
-      </div>
-
-      <p className="criteria-note">
-        <strong>Different criteria:</strong> {validationModel.model_id} was
-        selected using validation prediction quality. {portfolioModel.model_id}
-        {" "}produced the best simulated model-portfolio result during the{" "}
-        {unified ? "shared project holdout" : "test"} period. Test accuracy was
-        not used to select the prediction model.
-      </p>
 
       {rows.length === 0 ? (
         <div className="state-panel state-panel--empty" role="status">
@@ -249,7 +188,7 @@ export function ModelComparisonView({
                   <tr key={row.registered_model_id}>
                     <th scope="row">
                       <span className="table-primary">{row.model_id}</span>
-                      {row.model_id === validationModel.model_id ? (
+                      {row.model_id === selectedId ? (
                         <span className="status-tag">Validation selected</span>
                       ) : null}
                     </th>
@@ -265,6 +204,7 @@ export function ModelComparisonView({
             </table>
           </div>
 
+          <Evidence title="Compare accuracy and F1 in charts">
           <div className="chart-grid">
             <Plot
               ariaLabel="Grouped bar chart comparing validation balanced accuracy and validation F1 for every model."
@@ -299,6 +239,7 @@ export function ModelComparisonView({
               }}
             />
           </div>
+          </Evidence>
         </>
       )}
     </section>

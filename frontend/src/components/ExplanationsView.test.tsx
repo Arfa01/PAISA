@@ -117,6 +117,17 @@ function makeLocal(model_id: LocalExplanation["model_id"]): LocalExplanation {
 }
 
 describe("ExplanationsView", () => {
+  it("rejects unrelated explanations before fetching a local prediction", async () => {
+    const client = {
+      listExplanationRuns: vi.fn().mockResolvedValue({ runs: [{ run_id: TREE_RUN_ID }] }),
+      getExplanations: vi.fn().mockResolvedValue(makeSixModelExplanation()),
+      getLocalExplanation: vi.fn(),
+    } as unknown as PaisaApiClient;
+    render(<ExplanationsView client={client} comparisonId="unrelated" />);
+    expect(await screen.findByText(/No verified explanation matches/)).toBeVisible();
+    expect(client.getLocalExplanation).not.toHaveBeenCalled();
+  });
+
   it("renders all six models including M-005 and M-006 LSTMs and loads LSTM local explanations", async () => {
     const user = userEvent.setup();
     const detail = makeSixModelExplanation();
@@ -135,6 +146,7 @@ describe("ExplanationsView", () => {
     render(<ExplanationsView client={client} />);
 
     const selector = await screen.findByRole("combobox", { name: "Model" });
+    expect(screen.getByRole("img", { name: "Average share of attribution per input" })).toHaveTextContent("Relative strength index (14 sessions)");
     expect(within(selector).getAllByRole("option")).toHaveLength(6);
     expect(screen.getByText(LSTM_RUN_ID)).toBeInTheDocument();
     expect(

@@ -65,7 +65,7 @@ function sigMarker(significant: boolean | undefined, preplanned: boolean): strin
   return preplanned ? " *" : " †";
 }
 
-export function ExperimentsExplorerView({ client }: { client: PaisaApiClient }) {
+export function ExperimentsExplorerView({ client, initialStock = "" }: { client: PaisaApiClient; initialStock?: string }) {
   const [runsList, setRunsList] = useState<ExperimentComparisonList | null>(null);
   const [selectedPackId, setSelectedPackId] = useState<string>("");
   const [packState, setPackState] = useState<AsyncState<ExperimentComparisonPack>>({
@@ -76,7 +76,7 @@ export function ExperimentsExplorerView({ client }: { client: PaisaApiClient }) 
   const [reloadNonce, setReloadNonce] = useState(0);
 
   // Dynamic filter state — initialized from pack.dimensions (zero hard-coded lists)
-  const [stock, setStock] = useState("");
+  const [stock, setStock] = useState(initialStock);
   const [modelId, setModelId] = useState("ALL");
   const [arm, setArm] = useState("ALL");
   const [label, setLabel] = useState("");

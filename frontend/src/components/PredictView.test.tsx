@@ -150,6 +150,15 @@ function makeClient(
 }
 
 describe("PredictView (Task 8 next-session forecast + evaluated past sessions)", () => {
+  it("uses the research stock and identifies a forecast from a different comparison", async () => {
+    const predict = vi.fn().mockResolvedValue(makeSelectedPrediction({ ticker: "PPL" }));
+    const client = makeClient(predict);
+    render(<PredictView client={client} symbol="PPL" comparisonId="other-run" />);
+    expect(await screen.findByText(/Separate forecast for PPL/)).toBeVisible();
+    expect(predict).toHaveBeenCalledWith("PPL", undefined, expect.any(AbortSignal));
+    expect(client.getNews).not.toHaveBeenCalled();
+  });
+
   it("shows next-session forecast banner, selected model, baselines, local explanation and zero external fetch", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const getSelectedPrediction = vi.fn().mockResolvedValue(makeSelectedPrediction());

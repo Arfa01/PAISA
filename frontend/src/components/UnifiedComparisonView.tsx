@@ -188,7 +188,7 @@ export function UnifiedComparisonView({ client }: UnifiedComparisonViewProps) {
   );
 }
 
-function UnifiedComparisonResults({ data }: { data: UnifiedComparisonData }) {
+export function UnifiedComparisonResults({ data, diagnosticsOnly = false }: { data: UnifiedComparisonData; diagnosticsOnly?: boolean }) {
   const { detail, summary, validationMetrics, predictionMetrics, portfolioMetrics } =
     data;
   const validationByModel = new Map<
@@ -268,6 +268,7 @@ function UnifiedComparisonResults({ data }: { data: UnifiedComparisonData }) {
         </dl>
       </section>
 
+      {!diagnosticsOnly && <>
       <section className="panel" aria-labelledby="separate-results-title">
         <div className="section-heading">
           <div>
@@ -436,6 +437,7 @@ function UnifiedComparisonResults({ data }: { data: UnifiedComparisonData }) {
         </dl>
       </section>
 
+      </>}
       <section className="panel" aria-labelledby="confusion-matrices-title">
         <div className="section-heading">
           <div>

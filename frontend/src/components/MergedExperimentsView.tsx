@@ -4,7 +4,6 @@ import type {
   UnifiedExperimentsResponse,
 } from "../api/types";
 import { ExperimentView } from "./ExperimentView";
-import { ExperimentsExplorerView } from "./ExperimentsExplorerView";
 
 export interface MergedExperimentsViewProps {
   client: PaisaApiClient;
@@ -33,7 +32,6 @@ export function MergedExperimentsView({
 }: MergedExperimentsViewProps) {
   return (
     <div className="pipeline-stage merged-experiments">
-      <ExperimentsExplorerView client={client} />
 
       <div className="pipeline-section">
         <h2 className="pipeline-section-heading">Experiment detail</h2>

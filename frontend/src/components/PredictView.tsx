@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 
-import { apiErrorMessage, type PaisaApiClient } from "../api/client";
+import { ApiError, apiErrorMessage, type PaisaApiClient } from "../api/client";
 import type {
   SelectedLocalExplanation,
   SelectedModelEvalSplit,
@@ -18,6 +18,9 @@ const DOWN_COLOR = "#c2410c";
 
 interface PredictViewProps {
   client: PaisaApiClient;
+  symbol?: string;
+  comparisonId?: string | null;
+  matching?: boolean;
 }
 
 interface PredictionState {
@@ -38,9 +41,9 @@ function formatPoints(value: number): string {
   return `${pts >= 0 ? "+" : ""}${pts.toFixed(2)} pts`;
 }
 
-export function PredictView({ client }: PredictViewProps) {
-  const [tickerInput, setTickerInput] = useState(DEFAULT_TICKER);
-  const [ticker, setTicker] = useState(DEFAULT_TICKER);
+export function PredictView({ client, symbol, comparisonId, matching }: PredictViewProps) {
+  const [tickerInput, setTickerInput] = useState(symbol ?? DEFAULT_TICKER);
+  const [ticker, setTicker] = useState(symbol ?? DEFAULT_TICKER);
   const [pastDate, setPastDate] = useState<string | undefined>(undefined);
   const [reload, setReload] = useState(0);
   const [state, setState] = useState<PredictionState>({
@@ -56,6 +59,7 @@ export function PredictView({ client }: PredictViewProps) {
       .getSelectedPrediction(ticker, pastDate, controller.signal)
       .then((data) => {
         if (!controller.signal.aborted) {
+          if (data.ticker !== ticker) throw new ApiError("Forecast ticker mismatch", "malformed");
           setState({ data, loading: false, error: null });
         }
       })
@@ -72,14 +76,12 @@ export function PredictView({ client }: PredictViewProps) {
       <header className="view-header view-header--with-control">
         <div>
           <p className="eyebrow">Validation-selected model</p>
-          <h1 id="predict-title">Prediction</h1>
+          <h1 id="predict-title">Predictions &amp; backtests</h1>
           <p className="view-description">
-            Next-session direction forecast generated from the validation-selected
-            model&apos;s saved weights, train-only scaler, and exact feature/sequence
-            window, together with its verified local explanation.
+            Review the saved forecast and its date, then compare past predictions with actual closes and simulated portfolio results.
           </p>
         </div>
-        <form
+        {symbol ? <strong>{symbol}</strong> : <form
           className="field-control"
           onSubmit={(event) => {
             event.preventDefault();
@@ -101,9 +103,12 @@ export function PredictView({ client }: PredictViewProps) {
           <button className="button button-primary" type="submit">
             Predict
           </button>
-        </form>
+        </form>}
       </header>
 
+      {!matching && symbol && state.data && comparisonId !== state.data.comparison_id && (
+        <p className="scope-note">Separate forecast for {symbol} · {state.data.comparison_id}. Its model may differ from the selected historical run.</p>
+      )}
       {state.loading ? (
         <section className="state-panel loading-state" role="status" aria-live="polite">
           <p className="eyebrow">PAISA verified prediction API</p>
@@ -137,7 +142,7 @@ export function PredictView({ client }: PredictViewProps) {
       ) : null}
 
       <LivePredictionHistory key={`${ticker}-${reload}`} client={client} ticker={ticker} />
-      <NewsPanel client={client} ticker={ticker} />
+      {!symbol && <NewsPanel client={client} ticker={ticker} />}
     </section>
   );
 }
@@ -314,6 +319,7 @@ function SelectedPredictionResult({
             </label>
           ) : null}
         </div>
+        <details className="research-evidence"><summary>Model, dates and verification</summary>
         <dl className="metadata-grid">
           <div>
             <dt>Selected model</dt>
@@ -364,8 +370,10 @@ function SelectedPredictionResult({
             </dd>
           </div>
         </dl>
+        </details>
       </section>
 
+      <details className="research-evidence"><summary>Forecast accuracy against simple rules</summary>
       <section className="panel" aria-labelledby="predict-baselines-title">
         <div className="section-heading">
           <div>
@@ -384,6 +392,7 @@ function SelectedPredictionResult({
         />
       </section>
 
+      </details>
       <section className="panel" aria-labelledby="predict-local-explanation-title">
         <div className="section-heading">
           <div>

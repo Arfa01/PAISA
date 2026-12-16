@@ -1,98 +1,32 @@
-import { useEffect, useRef } from "react";
-
-import type { PaisaApiClient } from "../api/client";
-import type {
-  CoreRunData,
-  DrawdownRow,
-  EquityCurveRow,
-  PortfoliosResponse,
-  UnifiedComparisonData,
-  VerticalSliceSummaryResponse,
-} from "../api/types";
-import { ExplanationsView } from "./ExplanationsView";
+import type { CoreRunData, UnifiedComparisonData } from "../api/types";
 import { ModelComparisonView } from "./ModelComparisonView";
-import {
-  PortfolioComparisonView,
-  type PortfolioComparisonSourceMeta,
-} from "./PortfolioComparisonView";
-import { UnifiedComparisonView } from "./UnifiedComparisonView";
+import { UnifiedComparisonResults } from "./UnifiedComparisonView";
+import { formatPercent } from "../utils/format";
+import { Evidence } from "./Evidence";
 
-export interface ModelsPipelineViewProps {
-  client: PaisaApiClient;
-  visibleCore: CoreRunData | null;
-  activeUnified: UnifiedComparisonData | null;
-  portfolioData: PortfoliosResponse | null;
-  portfolioSummary: VerticalSliceSummaryResponse | null;
-  portfolioEquityRows: EquityCurveRow[];
-  portfolioDrawdownRows: DrawdownRow[];
-  portfolioLoading: boolean;
-  portfolioError: string | null;
-  portfolioSourceMeta: PortfolioComparisonSourceMeta | null;
-  focusExplanations?: boolean;
-}
-
-export function ModelsPipelineView({
-  client,
-  visibleCore,
-  activeUnified,
-  portfolioData,
-  portfolioSummary,
-  portfolioEquityRows,
-  portfolioDrawdownRows,
-  portfolioLoading,
-  portfolioError,
-  portfolioSourceMeta,
-  focusExplanations = false,
-}: ModelsPipelineViewProps) {
-  const explanationsRef = useRef<HTMLDivElement | null>(null);
-  const hasExplanationsApi = typeof client.listExplanationRuns === "function";
-
-  useEffect(() => {
-    if (focusExplanations && explanationsRef.current?.scrollIntoView) {
-      explanationsRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [focusExplanations]);
-
+export function ModelsPipelineView({ data, unified }: {
+  data: CoreRunData;
+  unified: UnifiedComparisonData | null;
+}) {
+  const winner = unified?.summary.reported_outcomes.validation_selected_model.variant_id
+    ?? data.summary.best_validation_prediction_model.model_id;
+  const score = unified
+    ? unified.predictionMetrics.models.find(row => row.competitor_id === winner)?.balanced_accuracy
+    : data.models.rows.find(row => row.model_id === winner)?.test_balanced_accuracy;
+  const baseline = unified?.predictionMetrics.reference_baselines.find(
+    row => row.competitor_id === "previous-direction-baseline",
+  )?.balanced_accuracy;
   return (
-    <div className="pipeline-stage">
-      <UnifiedComparisonView client={client} />
-
-      {visibleCore ? (
-        <>
-          <div className="pipeline-section">
-            <h2 className="pipeline-section-heading">Model comparison</h2>
-            <ModelComparisonView
-              models={visibleCore.models}
-              summary={visibleCore.summary}
-              unified={activeUnified}
-            />
-          </div>
-
-          <div className="pipeline-section">
-            <h2 className="pipeline-section-heading">Portfolio comparison</h2>
-            <PortfolioComparisonView
-              portfolios={portfolioData ?? visibleCore.portfolios}
-              summary={portfolioSummary ?? visibleCore.summary}
-              equityRows={portfolioEquityRows}
-              drawdownRows={portfolioDrawdownRows}
-              loading={portfolioLoading}
-              error={portfolioError}
-              sourceMeta={portfolioSourceMeta}
-            />
-          </div>
-        </>
-      ) : null}
-
-      {hasExplanationsApi ? (
-        <div
-          className="pipeline-section"
-          id="explanations"
-          ref={explanationsRef}
-        >
-          <h2 className="pipeline-section-heading">Explanations (SHAP)</h2>
-          <ExplanationsView client={client} />
-        </div>
-      ) : null}
-    </div>
+    <>
+      <header className="research-lead">
+        <p className="eyebrow">03 / Experiments &amp; evaluation</p>
+        <h1>{winner} · {score == null ? "Test score unavailable" : formatPercent(score) + " balanced accuracy on test days"}</h1>
+        <p>{baseline != null && <>Repeating the previous direction scored {formatPercent(baseline)}. </>}Balanced accuracy gives equal weight to rising and non-rising days.</p>
+      </header>
+      <ModelComparisonView models={data.models} summary={data.summary} unified={unified} />
+      {unified && <Evidence title="Test dates, confusion matrices and verification">
+        <UnifiedComparisonResults data={unified} diagnosticsOnly />
+      </Evidence>}
+    </>
   );
 }

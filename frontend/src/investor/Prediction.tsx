@@ -4,6 +4,7 @@ import type { SelectedPredictionResponse } from "../api/types";
 import { formatDate, formatInteger, formatPercent, humanize } from "../utils/format";
 import { useForecastStatus } from "../utils/forecastTime";
 import { forecast, names } from "./data";
+import { PredictionHistory } from "./PredictionHistory";
 import { useResource } from "./useResource";
 import { State, type Resource } from "./resource";
 
@@ -107,7 +108,7 @@ function Reliability({ data }: { data: SelectedPredictionResponse }) {
   </section>;
 }
 
-export function Prediction({ result, brief = false, client }: Props & { brief?: boolean; client: PaisaApiClient }) {
+export function Prediction({ result, brief = false, client, symbol }: Props & { brief?: boolean; client: PaisaApiClient; symbol?: string }) {
   const data = result.data;
   const up = data?.prediction.predicted_class === 1;
   const stale = data?.staleness?.is_data_stale;
@@ -147,5 +148,6 @@ export function Prediction({ result, brief = false, client }: Props & { brief?: 
         <p>Explore historical results even when a forecast is unavailable.</p><a href="#performance">View performance →</a></section>}
     </div>
     <Explanation key={data?.forecast_id} client={client} result={result} />
+    <PredictionHistory client={client} symbol={symbol ?? data?.ticker ?? "OGDC"} />
   </>;
 }

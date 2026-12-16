@@ -152,7 +152,7 @@ function Stock({ client, symbol, page, discovery, showPerformance }: ClientProps
         <News symbol={symbol} articles={news} brief />
       </>}
       {page === "predictions" && <>
-        <Prediction client={client} result={prediction} />
+        <Prediction client={client} result={prediction} symbol={symbol} />
         <Replay client={client} comparison={performance} onRequest={() => setRequestedReplay(true)} />
       </>}
       {page === "performance" && <Performance comparison={performance} curves={curves} />}

@@ -356,18 +356,37 @@ def _run_fixed_script(
     argv: list[str],
     *,
     extra_env: dict[str, str] | None = None,
+    timeout_seconds: float | None = None,
 ) -> str:
-    """Execute a fixed Python module/script via ``sys.executable`` (zero shell)."""
+    """Execute a fixed Python module/script via ``sys.executable`` (zero shell).
+
+    Polls for job cancellation and kills the child after ``timeout_seconds``.
+    """
     env = dict(os.environ)
     if extra_env:
         env.update(extra_env)
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         [sys.executable, *argv],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         env=env,
-        check=False,
     )
+    deadline = None if timeout_seconds is None else time.monotonic() + timeout_seconds
+    while True:
+        try:
+            out, err = proc.communicate(timeout=2)
+            break
+        except subprocess.TimeoutExpired:
+            if ctx.is_cancel_requested():
+                proc.kill()
+                proc.communicate()
+                raise JobCancelledError("Job cancelled while a subprocess was running.")
+            if deadline is not None and time.monotonic() > deadline:
+                proc.kill()
+                proc.communicate()
+                raise RuntimeError(f"Subprocess timed out after {timeout_seconds}s and was stopped.")
+    proc = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     stdout_text = proc.stdout or ""
     for line in stdout_text.splitlines():
         if line.strip():
@@ -758,6 +777,7 @@ def _default_refresh_news_handler(
         shutil.copy2(news_db_path, staged_db)
 
     scored_run_ids: list[str] = []
+    source_failures: list[str] = []
     try:
         enabled_providers = [k for k, v in news_sources.items() if v]
         ctx.log(f"Refreshing news database (sources={sorted(enabled_providers)})...")
@@ -811,11 +831,17 @@ def _default_refresh_news_handler(
                     storage_root=news_db_path.parent,
                 )
                 argv.append("--allow-partial")
-                stdout_text = _run_fixed_script(ctx, argv)
-                run_id, new_cnt = _parse_news_run_summary(stdout_text)
-                if run_id is not None:
-                    fetched_runs.append((run_id, new_cnt))
                 ran_any = True
+                try:
+                    stdout_text = _run_fixed_script(ctx, argv, timeout_seconds=300)
+                    run_id, new_cnt = _parse_news_run_summary(stdout_text)
+                    if run_id is not None:
+                        fetched_runs.append((run_id, new_cnt))
+                except JobCancelledError:
+                    raise
+                except RuntimeError as exc:
+                    source_failures.append(f"gdelt: {exc}")
+                    ctx.log(f"GDELT source failed, continuing with other sources: {str(exc)[:300]}")
             if news_sources.get("dawn_rss", False):
                 rss_cfg = Path(
                     os.getenv(
@@ -823,23 +849,32 @@ def _default_refresh_news_handler(
                         str(repo_root / "configs" / "news" / "ogdc_sources.example.json"),
                     )
                 )
-                stdout_text = _run_fixed_script(
-                    ctx,
-                    build_refresh_news_argv(
-                        repo_root=repo_root,
-                        provider="rss",
-                        config_path=rss_cfg,
-                        output_dir=staged_out,
-                        database_path=staged_db,
-                        storage_root=news_db_path.parent,
-                    ),
-                )
-                run_id, new_cnt = _parse_news_run_summary(stdout_text)
-                if run_id is not None:
-                    fetched_runs.append((run_id, new_cnt))
                 ran_any = True
+                try:
+                    stdout_text = _run_fixed_script(
+                        ctx,
+                        build_refresh_news_argv(
+                            repo_root=repo_root,
+                            provider="rss",
+                            config_path=rss_cfg,
+                            output_dir=staged_out,
+                            database_path=staged_db,
+                            storage_root=news_db_path.parent,
+                        ),
+                        timeout_seconds=300,
+                    )
+                    run_id, new_cnt = _parse_news_run_summary(stdout_text)
+                    if run_id is not None:
+                        fetched_runs.append((run_id, new_cnt))
+                except JobCancelledError:
+                    raise
+                except RuntimeError as exc:
+                    source_failures.append(f"dawn_rss: {exc}")
+                    ctx.log(f"Dawn RSS source failed, continuing with other sources: {str(exc)[:300]}")
             if not ran_any:
                 raise RuntimeError("No news sources are enabled in settings.")
+            if source_failures and not fetched_runs:
+                raise RuntimeError("All enabled news sources failed: " + " | ".join(source_failures))
 
         # Run FinBERT sentiment scoring on newly fetched headlines before atomic DB swap
         for run_id, new_cnt in fetched_runs:
@@ -872,6 +907,7 @@ def _default_refresh_news_handler(
                             storage_root=news_db_path.parent,
                             device=device,
                         ),
+                        timeout_seconds=1800,
                     )
             scored_run_ids.append(run_id)
 

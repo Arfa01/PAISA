@@ -13,6 +13,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+import time
 import pytest
 
 from paisa.control.scheduler import PktScheduler
@@ -774,3 +775,76 @@ def test_pypsx_live_csv_carries_provider_source_column(monkeypatch) -> None:
     rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8"))))
     assert rows[0]["source"] == "pypsx_api"
     assert rows[0]["ticker"] == "OGDC"
+
+
+def test_run_fixed_script_stops_a_child_that_exceeds_the_timeout(tmp_path: Path) -> None:
+    import sys
+    from types import SimpleNamespace
+
+    from paisa.control.worker import _run_fixed_script
+
+    sleeper = tmp_path / "sleeper.py"
+    sleeper.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    ctx = SimpleNamespace(log=lambda _m: None, is_cancel_requested=lambda: False)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="timed out"):
+        _run_fixed_script(ctx, [str(sleeper)], timeout_seconds=1)
+    assert time.monotonic() - started < 20
+    assert sys.executable
+
+
+def _news_ctx(tmp_path: Path, sources: dict[str, bool]):
+    from types import SimpleNamespace
+
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    logs: list[str] = []
+    return SimpleNamespace(
+        job={"job_id": "JOB-TEST"},
+        runs_root=tmp_path,
+        staging_dir=staging,
+        store=SimpleNamespace(get_settings=lambda: {"news_sources": sources}),
+        log=logs.append,
+        is_cancel_requested=lambda: False,
+        logs=logs,
+    )
+
+
+def test_refresh_news_keeps_going_when_one_source_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from paisa.control import worker
+
+    monkeypatch.setenv("PAISA_NEWS_DB", str(tmp_path / "news" / "n.sqlite3"))
+    ctx = _news_ctx(tmp_path, {"gdelt": True, "dawn_rss": True})
+
+    def fake_run(_ctx, argv, **_kw):
+        if "gdelt-doc" in argv:
+            raise RuntimeError("Subprocess exited with code 1: GDELT 429")
+        if "rss" in argv:
+            sqlite3.connect(argv[argv.index("--database") + 1]).close()
+            return json.dumps({"run_id": "NEWS-20261216-000000-aaaaaaaa", "new_canonical_article_count": 0})
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(worker, "_run_fixed_script", fake_run)
+    result = worker._default_refresh_news_handler(ctx)
+    assert result["scored_run_ids"] == []
+    assert any("GDELT source failed" in line for line in ctx.logs)
+
+
+def test_refresh_news_fails_when_every_source_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from paisa.control import worker
+
+    monkeypatch.setenv("PAISA_NEWS_DB", str(tmp_path / "news" / "n.sqlite3"))
+    ctx = _news_ctx(tmp_path, {"gdelt": True, "dawn_rss": False})
+
+    def fake_run(_ctx, _argv, **_kw):
+        raise RuntimeError("Subprocess exited with code 1: GDELT 429")
+
+    monkeypatch.setattr(worker, "_run_fixed_script", fake_run)
+    with pytest.raises(RuntimeError, match="All enabled news sources failed"):
+        worker._default_refresh_news_handler(ctx)

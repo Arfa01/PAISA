@@ -1,4 +1,3 @@
-import { featureLabel as label } from "../utils/featureLabel";
 import { useCallback, useState } from "react";
 import type { PaisaApiClient } from "../api/client";
 import type { SelectedPredictionResponse } from "../api/types";
@@ -10,6 +9,21 @@ import { useResource } from "./useResource";
 import { State, type Resource } from "./resource";
 
 type Props = { result: Resource<SelectedPredictionResponse> };
+const features: Record<string, string> = {
+  open: "Opening price", close: "Closing price", volume: "Trading volume",
+  daily_return: "Daily price change", volume_change: "Change in trading volume",
+  log_return: "Logarithmic daily return",
+  close_lag_1: "Previous closing price", volume_lag_1: "Previous trading volume",
+  rsi_14: "Relative strength index (14 sessions)", macd_line: "MACD trend line",
+  macd_signal: "MACD signal line", macd_hist: "MACD histogram",
+};
+function label(key: string) {
+  if (Object.hasOwn(features, key)) return features[key];
+  return humanize(key).replace(/^Close Lag (\d+)$/, "Closing price $1 sessions ago")
+    .replace(/^Ma (\d+)$/, "$1-session moving average")
+    .replace(/^Return Volatility (\d+)$/, "$1-session return volatility");
+}
+
 function featureValue(name: string, value: number) {
   if (/^(close|open|ma_)/.test(name)) return "PKR " + value.toFixed(2);
   if (/^(daily_return|volume_change|return_volatility_)/.test(name)) return formatPercent(value);

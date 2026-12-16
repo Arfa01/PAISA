@@ -91,34 +91,43 @@ describe("Platform root and /research/ routing behind whole-site auth gate", () 
     expect(await screen.findByText(/Investor platform/i)).toBeInTheDocument();
   });
 
-  it("keeps Operations controls unlocked after signing in on /research/", async () => {
-    window.history.replaceState(null, "", "/research/");
-    const getAuthSession = vi.fn().mockResolvedValue({
-      auth_enabled: true,
-      auth_configured: true,
-      authenticated: true,
-      username: "admin",
-      csrf_token: "csrf-3",
-      expires_at_utc: "2026-12-16T00:00:00Z",
-      disclaimer: ACADEMIC_DISCLAIMER,
-    });
-    const reject = () => vi.fn().mockRejectedValue(new Error("unavailable"));
-    const client = {
-      getAuthSession,
-      listRuns: vi.fn().mockResolvedValue({ rows: [], total: 0, limit: 50, offset: 0 }),
-      getSystemFreshness: reject(),
-      listAdminJobs: reject(),
-      listAdminRuns: reject(),
-      getAdminSettings: reject(),
-      getAdminSchedule: reject(),
-      getAdminSecretsStatus: reject(),
-    } as unknown as PaisaApiClient;
+  it.each(["valid", "missed", "missing token"] as const)(
+    "opens Operations with a %s initial session check",
+    async (scenario) => {
+      window.history.replaceState(null, "", "/research/");
+      const getAuthSession = vi.fn().mockResolvedValue({
+        auth_enabled: true,
+        auth_configured: true,
+        authenticated: true,
+        username: "admin",
+        csrf_token: "csrf-3",
+        expires_at_utc: "2026-12-16T00:00:00Z",
+        disclaimer: ACADEMIC_DISCLAIMER,
+      });
+      if (scenario === "missed") getAuthSession.mockRejectedValueOnce(new Error("timeout"));
+      if (scenario === "missing token") {
+        getAuthSession.mockResolvedValueOnce({ authenticated: true, csrf_token: null, auth_enabled: true });
+      }
+      const reject = () => vi.fn().mockRejectedValue(new Error("unavailable"));
+      const client = {
+        getAuthSession,
+        listRuns: vi.fn().mockResolvedValue({ rows: [], total: 0, limit: 50, offset: 0 }),
+        getSystemFreshness: reject(),
+        listAdminJobs: reject(),
+        listAdminRuns: reject(),
+        getAdminSettings: reject(),
+        getAdminSchedule: reject(),
+        getAdminSecretsStatus: reject(),
+      } as unknown as PaisaApiClient;
 
-    render(<Platform client={client} />);
-    await userEvent.click(await screen.findByRole("button", { name: /Operations/i }));
+      render(<Platform client={client} />);
+      await userEvent.click(await screen.findByRole("button", { name: /Operations/i }));
 
-    expect(screen.queryByText(/Control actions are locked/i)).not.toBeInTheDocument();
-  });
+      expect(await screen.findByRole("heading", { name: "Run Jobs" })).toBeInTheDocument();
+      expect(screen.queryByLabelText(/Password/i)).not.toBeInTheDocument();
+      expect(getAuthSession).toHaveBeenCalledTimes(scenario === "valid" ? 1 : 2);
+    },
+  );
 
   it("normalizes '/' and '' API base URLs to same-origin root ''", () => {
     expect(new PaisaApiClient("/").baseUrl).toBe("");

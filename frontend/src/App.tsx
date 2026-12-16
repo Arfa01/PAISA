@@ -17,20 +17,17 @@ import type {
   VerticalSliceSummaryResponse,
 } from "./api/types";
 import type { AuthSession } from "./api/controlSchemas";
-import { ExplanationsView } from "./components/ExplanationsView";
-import { HistoricalView } from "./components/HistoricalView";
+import { DataPipelineView } from "./components/DataPipelineView";
 import { LoginView } from "./components/LoginView";
 import { MergedExperimentsView } from "./components/MergedExperimentsView";
-import { ModelComparisonView } from "./components/ModelComparisonView";
-import { OperationsView } from "./components/OperationsView";
-import { OverviewView } from "./components/OverviewView";
-import { PredictView } from "./components/PredictView";
 import {
-  PortfolioComparisonView,
-  type PortfolioComparisonSourceMeta,
-} from "./components/PortfolioComparisonView";
-import { ProvenanceView } from "./components/ProvenanceView";
-import { UnifiedComparisonView } from "./components/UnifiedComparisonView";
+  ModelsPipelineView,
+  type ModelsSubView,
+} from "./components/ModelsPipelineView";
+import { OperationsView } from "./components/OperationsView";
+import { type PortfolioComparisonSourceMeta } from "./components/PortfolioComparisonView";
+import { PredictView } from "./components/PredictView";
+import { PricesNewsView } from "./components/PricesNewsView";
 
 function buildUnifiedPortfolios(
   unified: UnifiedComparisonData,
@@ -120,28 +117,25 @@ function buildUnifiedPortfolioSummary(
 const DEFAULT_DISCLAIMER = "Academic simulation; not financial advice.";
 
 type ViewId =
-  | "overview"
-  | "predict"
-  | "unified"
-  | "explanations"
-  | "experiments"
-  | "history"
+  | "data"
+  | "prices_news"
   | "models"
-  | "portfolios"
-  | "provenance"
+  | "experiments"
+  | "predictions"
   | "operations";
 
-const NAVIGATION: Array<{ id: ViewId; label: string; short: string }> = [
-  { id: "overview", label: "Overview", short: "01" },
-  { id: "predict", label: "Prediction", short: "02" },
-  { id: "unified", label: "Unified comparison", short: "03" },
-  { id: "explanations", label: "Explanations (SHAP)", short: "04" },
-  { id: "experiments", label: "Experiments", short: "05" },
-  { id: "history", label: "Historical OGDC", short: "06" },
-  { id: "models", label: "Model comparison", short: "07" },
-  { id: "portfolios", label: "Portfolio comparison", short: "08" },
-  { id: "provenance", label: "Data & limitations", short: "09" },
-  { id: "operations", label: "Operations", short: "10" },
+const NAVIGATION: Array<{
+  id: ViewId;
+  label: string;
+  short: string;
+  ariaLabel?: string;
+}> = [
+  { id: "data", label: "Data", short: "01", ariaLabel: "01 Data — Overview" },
+  { id: "prices_news", label: "Prices & News", short: "02" },
+  { id: "models", label: "Models", short: "03" },
+  { id: "experiments", label: "Experiments", short: "04" },
+  { id: "predictions", label: "Predictions", short: "05" },
+  { id: "operations", label: "Operations", short: "06" },
 ];
 
 interface AppProps {
@@ -171,17 +165,32 @@ export function App({
   const hasAuthClient = !skipAuthGate && typeof client.getAuthSession === "function";
   const [authChecked, setAuthChecked] = useState(!hasAuthClient);
   const [authSession, setAuthSession] = useState<AuthSession | null>(initialAuthSession);
+  const startsAtExplanations = window.location.hash === "#explanations";
   const [activeView, setActiveView] = useState<ViewId>(
-    window.location.hash === "#explanations" ? "explanations" : "overview",
+    startsAtExplanations ? "models" : "data",
   );
-  function navigate(view: ViewId) {
-    setActiveView(view);
-    if (view !== "explanations" && window.location.hash === "#explanations") {
+  const [modelsSubView, setModelsSubView] = useState<ModelsSubView>(
+    startsAtExplanations ? "explanations" : "unified",
+  );
+  function clearExplanationsHash() {
+    if (window.location.hash === "#explanations") {
       window.history.replaceState(
         window.history.state,
         "",
         window.location.pathname + window.location.search,
       );
+    }
+  }
+  function navigate(view: ViewId) {
+    setActiveView(view);
+    if (view !== "models" || modelsSubView !== "explanations") {
+      clearExplanationsHash();
+    }
+  }
+  function handleModelsSubViewChange(next: ModelsSubView) {
+    setModelsSubView(next);
+    if (next !== "explanations") {
+      clearExplanationsHash();
     }
   }
   const [runs, setRuns] = useState<AsyncState<VerticalSliceListResponse>>(
@@ -384,7 +393,8 @@ export function App({
 
   useEffect(() => {
     if (
-      activeView !== "portfolios" ||
+      activeView !== "models" ||
+      modelsSubView !== "portfolios" ||
       !selectedRunId ||
       !visibleCore ||
       unifiedState.loading
@@ -440,6 +450,7 @@ export function App({
     activeComparisonId,
     activeView,
     client,
+    modelsSubView,
     selectedRunId,
     unifiedState.loading,
     visibleCore,
@@ -456,13 +467,62 @@ export function App({
   );
 
   function renderContent() {
-    if (activeView === "unified") {
-      return <UnifiedComparisonView client={client} />;
+    if (activeView === "models") {
+      const useUnifiedCurves =
+        Boolean(activeUnified) &&
+        typeof client.getAllUnifiedEquityCurves === "function" &&
+        typeof client.getAllUnifiedDrawdowns === "function";
+      const expectedScopeKey = useUnifiedCurves
+        ? `unified:${activeUnified!.detail.comparison_id}`
+        : `vsl:${selectedRunId}`;
+      const portfolioData =
+        useUnifiedCurves && activeUnified && visibleCore
+          ? buildUnifiedPortfolios(activeUnified, visibleCore)
+          : visibleCore?.portfolios ?? null;
+      const portfolioSummary =
+        useUnifiedCurves && activeUnified && visibleCore
+          ? buildUnifiedPortfolioSummary(activeUnified, visibleCore)
+          : visibleCore?.summary ?? null;
+      const sourceMeta: PortfolioComparisonSourceMeta | null =
+        useUnifiedCurves && activeUnified
+          ? {
+              runId: activeUnified.detail.comparison_id,
+              windowLabel: activeUnified.detail.holdout_term,
+              targetStart:
+                activeUnified.commonDateContract.shared_project_holdout
+                  .target_start,
+              targetEnd:
+                activeUnified.commonDateContract.shared_project_holdout
+                  .target_end,
+              commonCount:
+                activeUnified.commonDateContract.shared_project_holdout
+                  .common_count,
+            }
+          : null;
+      const scopeMatches = portfolioSeries.scopeKey === expectedScopeKey;
+      return (
+        <ModelsPipelineView
+          client={client}
+          subView={modelsSubView}
+          onSubViewChange={handleModelsSubViewChange}
+          visibleCore={visibleCore}
+          activeUnified={activeUnified}
+          coreLoading={runs.loading || core.loading}
+          coreError={runs.error ?? core.error}
+          onRetryCore={runs.error ? retryRuns : retryCore}
+          portfolioData={portfolioData}
+          portfolioSummary={portfolioSummary}
+          portfolioEquityRows={scopeMatches ? portfolioSeries.equityRows : []}
+          portfolioDrawdownRows={scopeMatches ? portfolioSeries.drawdownRows : []}
+          portfolioLoading={
+            unifiedState.loading || portfolioSeries.loading || !scopeMatches
+          }
+          portfolioError={scopeMatches ? portfolioSeries.error : null}
+          portfolioSourceMeta={sourceMeta}
+        />
+      );
     }
-    if (activeView === "explanations") {
-      return <ExplanationsView client={client} />;
-    }
-    if (activeView === "predict") {
+    if (activeView === "predictions") {
       return <PredictView client={client} />;
     }
     if (activeView === "experiments") {
@@ -554,72 +614,17 @@ export function App({
     if (!visibleCore) return null;
 
     switch (activeView) {
-      case "history":
+      case "prices_news":
         return (
-          <HistoricalView
+          <PricesNewsView
             client={client}
             detail={visibleCore.detail}
             summary={visibleCore.summary}
           />
         );
-      case "models":
-        return (
-          <ModelComparisonView
-            models={visibleCore.models}
-            summary={visibleCore.summary}
-            unified={activeUnified}
-          />
-        );
-      case "portfolios": {
-        const useUnifiedCurves =
-          Boolean(activeUnified) &&
-          typeof client.getAllUnifiedEquityCurves === "function" &&
-          typeof client.getAllUnifiedDrawdowns === "function";
-        const expectedScopeKey = useUnifiedCurves
-          ? `unified:${activeUnified!.detail.comparison_id}`
-          : `vsl:${selectedRunId}`;
-        const portfolioData =
-          useUnifiedCurves && activeUnified
-            ? buildUnifiedPortfolios(activeUnified, visibleCore)
-            : visibleCore.portfolios;
-        const portfolioSummary =
-          useUnifiedCurves && activeUnified
-            ? buildUnifiedPortfolioSummary(activeUnified, visibleCore)
-            : visibleCore.summary;
-        const sourceMeta: PortfolioComparisonSourceMeta | null =
-          useUnifiedCurves && activeUnified
-            ? {
-                runId: activeUnified.detail.comparison_id,
-                windowLabel: activeUnified.detail.holdout_term,
-                targetStart:
-                  activeUnified.commonDateContract.shared_project_holdout
-                    .target_start,
-                targetEnd:
-                  activeUnified.commonDateContract.shared_project_holdout
-                    .target_end,
-                commonCount:
-                  activeUnified.commonDateContract.shared_project_holdout
-                    .common_count,
-              }
-            : null;
-        const scopeMatches = portfolioSeries.scopeKey === expectedScopeKey;
-        return (
-          <PortfolioComparisonView
-            portfolios={portfolioData}
-            summary={portfolioSummary}
-            equityRows={scopeMatches ? portfolioSeries.equityRows : []}
-            drawdownRows={scopeMatches ? portfolioSeries.drawdownRows : []}
-            loading={unifiedState.loading || portfolioSeries.loading || !scopeMatches}
-            error={scopeMatches ? portfolioSeries.error : null}
-            sourceMeta={sourceMeta}
-          />
-        );
-      }
-      case "provenance":
-        return <ProvenanceView source={visibleCore.source} />;
-      case "overview":
+      case "data":
       default:
-        return <OverviewView data={visibleCore} unified={activeUnified} />;
+        return <DataPipelineView data={visibleCore} unified={activeUnified} />;
     }
   }
 
@@ -678,7 +683,7 @@ export function App({
                 loading: false,
                 error: null,
               });
-              navigate("overview");
+              navigate("data");
             }}
           >
             {runs.data?.rows.map((run) => (
@@ -704,13 +709,13 @@ export function App({
                 key={item.id}
                 type="button"
                 className={`nav-item${activeView === item.id ? " active" : ""}`}
+                aria-label={item.ariaLabel}
                 aria-current={activeView === item.id ? "page" : undefined}
                 onClick={() => navigate(item.id)}
                 disabled={
-                  item.id !== "unified" &&
-                  item.id !== "predict" &&
-                  item.id !== "explanations" &&
+                  item.id !== "models" &&
                   item.id !== "experiments" &&
+                  item.id !== "predictions" &&
                   item.id !== "operations" &&
                   !visibleCore
                 }

@@ -144,11 +144,11 @@ describe("PAISA dashboard shell", () => {
     await screen.findByRole("heading", {
       name: "No immutable vertical-slice results are available.",
     });
-    const unifiedButton = screen.getByRole("button", {
-      name: /Unified comparison/,
+    const modelsButton = screen.getByRole("button", {
+      name: /03\s*Models/,
     });
-    expect(unifiedButton).toBeEnabled();
-    await user.click(unifiedButton);
+    expect(modelsButton).toBeEnabled();
+    await user.click(modelsButton);
 
     expect(
       await screen.findByRole("heading", { name: "Unified Six-Model Comparison" }),
@@ -169,7 +169,7 @@ describe("PAISA dashboard shell", () => {
 
     await screen.findByRole("alert");
     await user.click(
-      screen.getByRole("button", { name: /Unified comparison/ }),
+      screen.getByRole("button", { name: /03\s*Models/ }),
     );
     expect(
       await screen.findByRole("heading", { name: "Unified Six-Model Comparison" }),
@@ -255,6 +255,7 @@ describe("PAISA dashboard shell", () => {
     await screen.findByRole("heading", {
       name: "PAISA — Predictive AI Stock Assessment",
     });
+    await user.click(screen.getByRole("button", { name: /03\s*Models/ }));
     await user.click(
       screen.getByRole("button", { name: /Portfolio comparison/ }),
     );
@@ -292,7 +293,7 @@ describe("PAISA dashboard shell", () => {
     await screen.findByRole("heading", {
       name: "PAISA — Predictive AI Stock Assessment",
     });
-    await user.click(screen.getByRole("button", { name: /Historical OGDC/ }));
+    await user.click(screen.getByRole("button", { name: /02\s*Prices & News/ }));
 
     expect(
       await screen.findByRole("img", {
@@ -337,7 +338,7 @@ describe("PAISA dashboard shell", () => {
     await screen.findByRole("heading", {
       name: "PAISA — Predictive AI Stock Assessment",
     });
-    await user.click(screen.getByRole("button", { name: /Historical OGDC/ }));
+    await user.click(screen.getByRole("button", { name: /02\s*Prices & News/ }));
     await waitFor(() =>
       expect(client.getHistoricalPrices).toHaveBeenCalledWith(
         RUN_ID,
@@ -350,7 +351,7 @@ describe("PAISA dashboard shell", () => {
       OTHER_RUN_ID,
     );
     await within(screen.getByRole("main")).findByText(OTHER_RUN_ID);
-    await user.click(screen.getByRole("button", { name: /Historical OGDC/ }));
+    await user.click(screen.getByRole("button", { name: /02\s*Prices & News/ }));
 
     await waitFor(() =>
       expect(client.getHistoricalPrices).toHaveBeenLastCalledWith(
@@ -371,7 +372,7 @@ describe("PAISA dashboard shell", () => {
     await screen.findByRole("heading", {
       name: "PAISA — Predictive AI Stock Assessment",
     });
-    await user.click(screen.getByRole("button", { name: /Historical OGDC/ }));
+    await user.click(screen.getByRole("button", { name: /02\s*Prices & News/ }));
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Historical price API unavailable");
@@ -534,7 +535,10 @@ describe("PAISA dashboard shell", () => {
     expect(within(screen.getByRole("main")).getByText("M-005")).toBeInTheDocument();
     expect(within(screen.getByRole("main")).getByText(/6 \(M-001.*M-006\)/)).toBeInTheDocument();
 
-    // 06 Model comparison shows all six models.
+    // 03 Models merges Unified, Model, Portfolio, and Explanations sub-views.
+    const sidebar = screen.getByRole("navigation");
+    expect(within(sidebar).getAllByRole("button")).toHaveLength(6);
+    await user.click(within(sidebar).getByRole("button", { name: /03\s*Models/ }));
     await user.click(screen.getByRole("button", { name: /Model comparison/ }));
     const modelTable = await screen.findByRole("table", {
       name: "Validation and test prediction metrics by model",
@@ -543,7 +547,7 @@ describe("PAISA dashboard shell", () => {
       expect(within(modelTable).getByRole("row", { name: new RegExp(id) })).toBeInTheDocument();
     }
 
-    // 07 Portfolio comparison shows all six models + 2 benchmarks (8 chart traces).
+    // Portfolio comparison sub-view shows all six models + 2 benchmarks (8 chart traces).
     await user.click(screen.getByRole("button", { name: /Portfolio comparison/ }));
     const portfolioTable = await screen.findByRole("table", {
       name: "Model portfolio and benchmark performance metrics",
@@ -556,10 +560,9 @@ describe("PAISA dashboard shell", () => {
     expect(charts[0]).toHaveAttribute("data-trace-count", "8");
     expect(charts[1]).toHaveAttribute("data-trace-count", "8");
 
-    // 05 Experiments merges Variation explorer with Experiment detail drill-down (no separate sidebar tab).
-    const sidebar = screen.getByRole("navigation");
+    // 04 Experiments merges Variation explorer with Experiment detail drill-down (no separate sidebar tab).
     expect(within(sidebar).queryByRole("button", { name: /Experiment detail/ })).not.toBeInTheDocument();
-    await user.click(within(sidebar).getByRole("button", { name: /05\s*Experiments/ }));
+    await user.click(within(sidebar).getByRole("button", { name: /04\s*Experiments/ }));
     await user.click(screen.getByRole("button", { name: "Experiment detail" }));
     const selector = await screen.findByRole("combobox", { name: "Experiment" });
     expect(within(selector).getAllByRole("option")).toHaveLength(6);
@@ -570,5 +573,47 @@ describe("PAISA dashboard shell", () => {
       "experiment-m-005",
       expect.any(AbortSignal),
     );
+  });
+
+  it("exposes Data & limitations under 01 Data and News archive under 02 Prices & News", async () => {
+    const user = userEvent.setup();
+    const client = Object.assign(makeMockClient(), {
+      getNews: vi.fn().mockResolvedValue({
+        ticker: "OGDC",
+        count: 1,
+        linked_count: 1,
+        sentiment_counts: { negative: 0, neutral: 0, positive: 1, unscored: 0 },
+        articles: [
+          {
+            article_id: "ART-1",
+            title: "OGDC reports higher production",
+            source_name: "Dawn",
+            url: "https://example.com/ogdc-1",
+            published_at: "2026-12-15T05:00:00Z",
+            available_at: "2026-12-15T05:10:00Z",
+            linked_to_ticker: true,
+            sentiment: { label: "positive", score: 0.91 },
+          },
+        ],
+        note: "News sentiment is shown for context only.",
+      }),
+    });
+    render(<App client={client} />);
+
+    await screen.findByRole("heading", {
+      name: "PAISA — Predictive AI Stock Assessment",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Data & limitations" }));
+    expect(
+      await screen.findByRole("heading", { name: /Interpretation limits/i }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /02\s*Prices & News/ }));
+    await user.click(screen.getByRole("button", { name: "News archive" }));
+    expect(
+      await screen.findByText("OGDC reports higher production"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/News sentiment is shown for context only/)).toBeVisible();
   });
 });

@@ -8,6 +8,7 @@ import { Prediction } from "./Prediction";
 import { Performance } from "./Performance";
 import { News } from "./News";
 import { Replay } from "./Replay";
+import { FreshnessStrip } from "./FreshnessStrip";
 import "./investor.css";
 
 const pages = [
@@ -128,7 +129,16 @@ function Stock({ client, symbol, page, discovery, showPerformance }: ClientProps
   const pack = performance.data;
   const curves = useResource(useCallback((s: AbortSignal) => series(client, pack!, s), [client, pack]), showPerformance && !!pack);
   const noData = [prices, prediction, news].every(r => !r.data && r.status !== "loading");
+  const lastPriceDate = prices.data?.data_date_range.end ?? prices.data?.rows.at(-1)?.date ?? null;
+  const lastForecastTime = prediction.data?.generated_at ?? null;
+  const lastNewsRefresh = news.data?.[0]?.available_at ?? news.data?.[0]?.published_at ?? null;
   return <>
+      <FreshnessStrip
+        client={client}
+        lastPriceDate={lastPriceDate}
+        lastForecastTime={lastForecastTime}
+        lastNewsRefresh={lastNewsRefresh}
+      />
       <div className="iv-stock">
         <div className="iv-company">
           {company && <svg width="58" height="58" viewBox="0 0 60 60" aria-hidden="true">

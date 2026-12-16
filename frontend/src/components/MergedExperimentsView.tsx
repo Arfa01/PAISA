@@ -1,5 +1,3 @@
-import { useState } from "react";
-
 import type { PaisaApiClient } from "../api/client";
 import type {
   ExperimentsResponse,
@@ -23,8 +21,6 @@ export interface MergedExperimentsViewProps {
   onRetryDetail?: () => void;
 }
 
-type ExperimentsSubView = "explorer" | "detail";
-
 export function MergedExperimentsView({
   client,
   runId,
@@ -35,73 +31,51 @@ export function MergedExperimentsView({
   detailError = null,
   onRetryDetail,
 }: MergedExperimentsViewProps) {
-  const [subView, setSubView] = useState<ExperimentsSubView>("explorer");
-
   return (
-    <div className="merged-experiments">
-      <div
-        className="experiments-subnav"
-        role="group"
-        aria-label="Experiments view"
-      >
-        <button
-          type="button"
-          className={`button ${subView === "explorer" ? "button-primary" : "button-secondary"}`}
-          aria-pressed={subView === "explorer"}
-          onClick={() => setSubView("explorer")}
-        >
-          Variation explorer
-        </button>
-        <button
-          type="button"
-          className={`button ${subView === "detail" ? "button-primary" : "button-secondary"}`}
-          aria-pressed={subView === "detail"}
-          onClick={() => setSubView("detail")}
-        >
-          Experiment detail
-        </button>
-      </div>
+    <div className="pipeline-stage merged-experiments">
+      <ExperimentsExplorerView client={client} />
 
-      {subView === "explorer" ? (
-        <ExperimentsExplorerView client={client} />
-      ) : detailLoading ? (
-        <section className="state-panel loading-state" role="status" aria-live="polite">
-          <p className="eyebrow">Experiment detail</p>
-          <h2>Loading experiment detail…</h2>
-        </section>
-      ) : detailError ? (
-        <section className="state-panel error-state" role="alert">
-          <p className="eyebrow">API error</p>
-          <h2>Experiment detail could not be loaded</h2>
-          <p>{detailError}</p>
-          {onRetryDetail ? (
-            <button
-              type="button"
-              className="button button-primary"
-              onClick={onRetryDetail}
-            >
-              Retry request
-            </button>
-          ) : null}
-        </section>
-      ) : experiments && runId ? (
-        <ExperimentView
-          client={client}
-          runId={runId}
-          experiments={experiments}
-          comparisonId={comparisonId}
-          dateWindow={dateWindow}
-        />
-      ) : (
-        <section className="state-panel empty-state" role="status">
-          <p className="eyebrow">Experiment detail</p>
-          <h2>No completed run is selected for experiment detail.</h2>
-          <p>
-            Select an immutable vertical-slice run above to inspect per-model
-            configuration, trades, snapshots, and benchmarks.
-          </p>
-        </section>
-      )}
+      <div className="pipeline-section">
+        <h2 className="pipeline-section-heading">Experiment detail</h2>
+        {detailLoading ? (
+          <section className="state-panel loading-state" role="status" aria-live="polite">
+            <p className="eyebrow">Experiment detail</p>
+            <h3>Loading experiment detail…</h3>
+          </section>
+        ) : detailError ? (
+          <section className="state-panel error-state" role="alert">
+            <p className="eyebrow">API error</p>
+            <h3>Experiment detail could not be loaded</h3>
+            <p>{detailError}</p>
+            {onRetryDetail ? (
+              <button
+                type="button"
+                className="button button-primary"
+                onClick={onRetryDetail}
+              >
+                Retry request
+              </button>
+            ) : null}
+          </section>
+        ) : experiments && runId ? (
+          <ExperimentView
+            client={client}
+            runId={runId}
+            experiments={experiments}
+            comparisonId={comparisonId}
+            dateWindow={dateWindow}
+          />
+        ) : (
+          <section className="state-panel empty-state" role="status">
+            <p className="eyebrow">Experiment detail</p>
+            <h3>No completed run is selected for experiment detail.</h3>
+            <p>
+              Select an immutable vertical-slice run above to inspect per-model
+              configuration, trades, snapshots, and benchmarks.
+            </p>
+          </section>
+        )}
+      </div>
     </div>
   );
 }

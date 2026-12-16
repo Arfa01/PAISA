@@ -20,10 +20,7 @@ import type { AuthSession } from "./api/controlSchemas";
 import { DataPipelineView } from "./components/DataPipelineView";
 import { LoginView } from "./components/LoginView";
 import { MergedExperimentsView } from "./components/MergedExperimentsView";
-import {
-  ModelsPipelineView,
-  type ModelsSubView,
-} from "./components/ModelsPipelineView";
+import { ModelsPipelineView } from "./components/ModelsPipelineView";
 import { OperationsView } from "./components/OperationsView";
 import { type PortfolioComparisonSourceMeta } from "./components/PortfolioComparisonView";
 import { PredictView } from "./components/PredictView";
@@ -169,28 +166,16 @@ export function App({
   const [activeView, setActiveView] = useState<ViewId>(
     startsAtExplanations ? "models" : "data",
   );
-  const [modelsSubView, setModelsSubView] = useState<ModelsSubView>(
-    startsAtExplanations ? "explanations" : "unified",
-  );
-  function clearExplanationsHash() {
+  const [focusExplanations, setFocusExplanations] = useState(startsAtExplanations);
+  function navigate(view: ViewId) {
+    setActiveView(view);
+    setFocusExplanations(false);
     if (window.location.hash === "#explanations") {
       window.history.replaceState(
         window.history.state,
         "",
         window.location.pathname + window.location.search,
       );
-    }
-  }
-  function navigate(view: ViewId) {
-    setActiveView(view);
-    if (view !== "models" || modelsSubView !== "explanations") {
-      clearExplanationsHash();
-    }
-  }
-  function handleModelsSubViewChange(next: ModelsSubView) {
-    setModelsSubView(next);
-    if (next !== "explanations") {
-      clearExplanationsHash();
     }
   }
   const [runs, setRuns] = useState<AsyncState<VerticalSliceListResponse>>(
@@ -394,7 +379,6 @@ export function App({
   useEffect(() => {
     if (
       activeView !== "models" ||
-      modelsSubView !== "portfolios" ||
       !selectedRunId ||
       !visibleCore ||
       unifiedState.loading
@@ -450,7 +434,6 @@ export function App({
     activeComparisonId,
     activeView,
     client,
-    modelsSubView,
     selectedRunId,
     unifiedState.loading,
     visibleCore,
@@ -503,13 +486,8 @@ export function App({
       return (
         <ModelsPipelineView
           client={client}
-          subView={modelsSubView}
-          onSubViewChange={handleModelsSubViewChange}
           visibleCore={visibleCore}
           activeUnified={activeUnified}
-          coreLoading={runs.loading || core.loading}
-          coreError={runs.error ?? core.error}
-          onRetryCore={runs.error ? retryRuns : retryCore}
           portfolioData={portfolioData}
           portfolioSummary={portfolioSummary}
           portfolioEquityRows={scopeMatches ? portfolioSeries.equityRows : []}
@@ -519,6 +497,7 @@ export function App({
           }
           portfolioError={scopeMatches ? portfolioSeries.error : null}
           portfolioSourceMeta={sourceMeta}
+          focusExplanations={focusExplanations}
         />
       );
     }
@@ -709,7 +688,11 @@ export function App({
                 key={item.id}
                 type="button"
                 className={`nav-item${activeView === item.id ? " active" : ""}`}
-                aria-label={item.ariaLabel}
+                aria-label={
+                  item.id === "models" && focusExplanations
+                    ? "03 Models — Explanations"
+                    : item.ariaLabel
+                }
                 aria-current={activeView === item.id ? "page" : undefined}
                 onClick={() => navigate(item.id)}
                 disabled={

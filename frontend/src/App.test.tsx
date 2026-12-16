@@ -42,7 +42,7 @@ describe("PAISA dashboard shell", () => {
       }),
     ).toBeInTheDocument();
     const main = screen.getByRole("main");
-    expect(within(main).getByText(RUN_ID)).toBeInTheDocument();
+    expect(within(main).getAllByText(RUN_ID).length).toBeGreaterThanOrEqual(1);
     expect(within(main).getByText("Best validation prediction model")).toBeInTheDocument();
     expect(within(main).getByText("Best simulated model portfolio")).toBeInTheDocument();
     expect(within(main).getByText("Lowest-drawdown model portfolio")).toBeInTheDocument();
@@ -204,7 +204,7 @@ describe("PAISA dashboard shell", () => {
       ),
     );
     const main = screen.getByRole("main");
-    expect(await within(main).findByText(OTHER_RUN_ID)).toBeInTheDocument();
+    expect((await within(main).findAllByText(OTHER_RUN_ID)).length).toBeGreaterThanOrEqual(1);
     expect(
       within(main).getByRole("heading", {
         name: "PAISA — Predictive AI Stock Assessment",
@@ -228,7 +228,7 @@ describe("PAISA dashboard shell", () => {
     render(<App client={client} />);
 
     const main = screen.getByRole("main");
-    expect(await within(main).findByText(RUN_ID)).toBeInTheDocument();
+    expect((await within(main).findAllByText(RUN_ID)).length).toBeGreaterThanOrEqual(1);
 
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Analysis run" }),
@@ -244,7 +244,7 @@ describe("PAISA dashboard shell", () => {
     ).not.toBeInTheDocument();
 
     nextRun.resolve(makeCoreRunData(OTHER_RUN_ID));
-    expect(await within(main).findByText(OTHER_RUN_ID)).toBeInTheDocument();
+    expect((await within(main).findAllByText(OTHER_RUN_ID)).length).toBeGreaterThanOrEqual(1);
   });
 
   it("loads portfolio curves after navigation and renders both chart series sets", async () => {
@@ -256,9 +256,6 @@ describe("PAISA dashboard shell", () => {
       name: "PAISA — Predictive AI Stock Assessment",
     });
     await user.click(screen.getByRole("button", { name: /03\s*Models/ }));
-    await user.click(
-      screen.getByRole("button", { name: /Portfolio comparison/ }),
-    );
 
     expect(
       await screen.findByRole("img", {
@@ -281,7 +278,7 @@ describe("PAISA dashboard shell", () => {
     expect(screen.queryByText(/Loading portfolio equity/)).not.toBeInTheDocument();
 
     const charts = screen.getAllByTestId("plotly-chart");
-    expect(charts).toHaveLength(2);
+    expect(charts.length).toBeGreaterThanOrEqual(2);
     expect(charts.every((chart) => Number(chart.dataset.traceCount) > 0)).toBe(true);
   });
 
@@ -350,7 +347,7 @@ describe("PAISA dashboard shell", () => {
       screen.getByRole("combobox", { name: "Analysis run" }),
       OTHER_RUN_ID,
     );
-    await within(screen.getByRole("main")).findByText(OTHER_RUN_ID);
+    await within(screen.getByRole("main")).findAllByText(OTHER_RUN_ID);
     await user.click(screen.getByRole("button", { name: /02\s*Prices & News/ }));
 
     await waitFor(() =>
@@ -535,11 +532,10 @@ describe("PAISA dashboard shell", () => {
     expect(within(screen.getByRole("main")).getByText("M-005")).toBeInTheDocument();
     expect(within(screen.getByRole("main")).getByText(/6 \(M-001.*M-006\)/)).toBeInTheDocument();
 
-    // 03 Models merges Unified, Model, Portfolio, and Explanations sub-views.
+    // 03 Models stacks Unified, Model, Portfolio, and Explanations on one page (no sub-tabs).
     const sidebar = screen.getByRole("navigation");
     expect(within(sidebar).getAllByRole("button")).toHaveLength(6);
     await user.click(within(sidebar).getByRole("button", { name: /03\s*Models/ }));
-    await user.click(screen.getByRole("button", { name: /Model comparison/ }));
     const modelTable = await screen.findByRole("table", {
       name: "Validation and test prediction metrics by model",
     });
@@ -547,8 +543,7 @@ describe("PAISA dashboard shell", () => {
       expect(within(modelTable).getByRole("row", { name: new RegExp(id) })).toBeInTheDocument();
     }
 
-    // Portfolio comparison sub-view shows all six models + 2 benchmarks (8 chart traces).
-    await user.click(screen.getByRole("button", { name: /Portfolio comparison/ }));
+    // Portfolio comparison is stacked inline on 03 Models (8 chart traces).
     const portfolioTable = await screen.findByRole("table", {
       name: "Model portfolio and benchmark performance metrics",
     });
@@ -556,14 +551,14 @@ describe("PAISA dashboard shell", () => {
       expect(within(portfolioTable).getByRole("row", { name: new RegExp(id) })).toBeInTheDocument();
     }
     const charts = await screen.findAllByTestId("plotly-chart");
-    expect(charts).toHaveLength(2);
-    expect(charts[0]).toHaveAttribute("data-trace-count", "8");
-    expect(charts[1]).toHaveAttribute("data-trace-count", "8");
+    const eightTraceCharts = charts.filter(
+      (chart) => chart.getAttribute("data-trace-count") === "8",
+    );
+    expect(eightTraceCharts.length).toBeGreaterThanOrEqual(2);
 
-    // 04 Experiments merges Variation explorer with Experiment detail drill-down (no separate sidebar tab).
+    // 04 Experiments stacks Variation explorer with Experiment detail inline below (no mode switch).
     expect(within(sidebar).queryByRole("button", { name: /Experiment detail/ })).not.toBeInTheDocument();
     await user.click(within(sidebar).getByRole("button", { name: /04\s*Experiments/ }));
-    await user.click(screen.getByRole("button", { name: "Experiment detail" }));
     const selector = await screen.findByRole("combobox", { name: "Experiment" });
     expect(within(selector).getAllByRole("option")).toHaveLength(6);
     await user.selectOptions(selector, "experiment-m-005");
@@ -575,7 +570,7 @@ describe("PAISA dashboard shell", () => {
     );
   });
 
-  it("exposes Data & limitations under 01 Data and News archive under 02 Prices & News", async () => {
+  it("stacks Data & limitations inline under 01 Data and News archive inline under 02 Prices & News", async () => {
     const user = userEvent.setup();
     const client = Object.assign(makeMockClient(), {
       getNews: vi.fn().mockResolvedValue({
@@ -604,13 +599,13 @@ describe("PAISA dashboard shell", () => {
       name: "PAISA — Predictive AI Stock Assessment",
     });
 
-    await user.click(screen.getByRole("button", { name: "Data & limitations" }));
+    // Data & limitations is rendered inline below Overview (no sub-tab click needed).
     expect(
-      await screen.findByRole("heading", { name: /Interpretation limits/i }),
+      screen.getByRole("heading", { name: /Interpretation limits/i }),
     ).toBeInTheDocument();
 
+    // News archive is rendered inline below Historical prices on 02 Prices & News.
     await user.click(screen.getByRole("button", { name: /02\s*Prices & News/ }));
-    await user.click(screen.getByRole("button", { name: "News archive" }));
     expect(
       await screen.findByText("OGDC reports higher production"),
     ).toBeInTheDocument();

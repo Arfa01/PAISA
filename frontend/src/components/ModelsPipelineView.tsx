@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 import type { PaisaApiClient } from "../api/client";
 import type {
   CoreRunData,
@@ -15,21 +17,10 @@ import {
 } from "./PortfolioComparisonView";
 import { UnifiedComparisonView } from "./UnifiedComparisonView";
 
-export type ModelsSubView =
-  | "unified"
-  | "models"
-  | "portfolios"
-  | "explanations";
-
 export interface ModelsPipelineViewProps {
   client: PaisaApiClient;
-  subView: ModelsSubView;
-  onSubViewChange: (next: ModelsSubView) => void;
   visibleCore: CoreRunData | null;
   activeUnified: UnifiedComparisonData | null;
-  coreLoading: boolean;
-  coreError: string | null;
-  onRetryCore: () => void;
   portfolioData: PortfoliosResponse | null;
   portfolioSummary: VerticalSliceSummaryResponse | null;
   portfolioEquityRows: EquityCurveRow[];
@@ -37,24 +28,13 @@ export interface ModelsPipelineViewProps {
   portfolioLoading: boolean;
   portfolioError: string | null;
   portfolioSourceMeta: PortfolioComparisonSourceMeta | null;
+  focusExplanations?: boolean;
 }
-
-const MODEL_TABS: Array<{ id: ModelsSubView; label: string }> = [
-  { id: "unified", label: "Unified comparison" },
-  { id: "models", label: "Model comparison" },
-  { id: "portfolios", label: "Portfolio comparison" },
-  { id: "explanations", label: "Explanations (SHAP)" },
-];
 
 export function ModelsPipelineView({
   client,
-  subView,
-  onSubViewChange,
   visibleCore,
   activeUnified,
-  coreLoading,
-  coreError,
-  onRetryCore,
   portfolioData,
   portfolioSummary,
   portfolioEquityRows,
@@ -62,89 +42,57 @@ export function ModelsPipelineView({
   portfolioLoading,
   portfolioError,
   portfolioSourceMeta,
+  focusExplanations = false,
 }: ModelsPipelineViewProps) {
-  function renderBody() {
-    if (subView === "unified") {
-      return <UnifiedComparisonView client={client} />;
+  const explanationsRef = useRef<HTMLDivElement | null>(null);
+  const hasExplanationsApi = typeof client.listExplanationRuns === "function";
+
+  useEffect(() => {
+    if (focusExplanations && explanationsRef.current?.scrollIntoView) {
+      explanationsRef.current.scrollIntoView({ behavior: "smooth" });
     }
-    if (subView === "explanations") {
-      return <ExplanationsView client={client} />;
-    }
-    if (coreLoading) {
-      return (
-        <section className="state-panel loading-state" role="status" aria-live="polite">
-          <p className="eyebrow">Models</p>
-          <h2>Loading completed run metrics…</h2>
-        </section>
-      );
-    }
-    if (coreError) {
-      return (
-        <section className="state-panel error-state" role="alert">
-          <p className="eyebrow">API error</p>
-          <h2>Run metrics could not be loaded</h2>
-          <p>{coreError}</p>
-          <button
-            type="button"
-            className="button button-primary"
-            onClick={onRetryCore}
-          >
-            Retry request
-          </button>
-        </section>
-      );
-    }
-    if (!visibleCore) {
-      return (
-        <section className="state-panel empty-state" role="status">
-          <p className="eyebrow">Models</p>
-          <h2>No completed run is selected.</h2>
-          <p>
-            Select an immutable vertical-slice run above, or inspect the
-            Unified comparison and Explanations (SHAP) views.
-          </p>
-        </section>
-      );
-    }
-    if (subView === "models") {
-      return (
-        <ModelComparisonView
-          models={visibleCore.models}
-          summary={visibleCore.summary}
-          unified={activeUnified}
-        />
-      );
-    }
-    return (
-      <PortfolioComparisonView
-        portfolios={portfolioData ?? visibleCore.portfolios}
-        summary={portfolioSummary ?? visibleCore.summary}
-        equityRows={portfolioEquityRows}
-        drawdownRows={portfolioDrawdownRows}
-        loading={portfolioLoading}
-        error={portfolioError}
-        sourceMeta={portfolioSourceMeta}
-      />
-    );
-  }
+  }, [focusExplanations]);
 
   return (
     <div className="pipeline-stage">
-      <div className="experiments-subnav" role="group" aria-label="Models view">
-        {MODEL_TABS.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            className={`button ${subView === tab.id ? "button-primary" : "button-secondary"}`}
-            aria-pressed={subView === tab.id}
-            aria-current={subView === tab.id ? "page" : undefined}
-            onClick={() => onSubViewChange(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-      {renderBody()}
+      <UnifiedComparisonView client={client} />
+
+      {visibleCore ? (
+        <>
+          <div className="pipeline-section">
+            <h2 className="pipeline-section-heading">Model comparison</h2>
+            <ModelComparisonView
+              models={visibleCore.models}
+              summary={visibleCore.summary}
+              unified={activeUnified}
+            />
+          </div>
+
+          <div className="pipeline-section">
+            <h2 className="pipeline-section-heading">Portfolio comparison</h2>
+            <PortfolioComparisonView
+              portfolios={portfolioData ?? visibleCore.portfolios}
+              summary={portfolioSummary ?? visibleCore.summary}
+              equityRows={portfolioEquityRows}
+              drawdownRows={portfolioDrawdownRows}
+              loading={portfolioLoading}
+              error={portfolioError}
+              sourceMeta={portfolioSourceMeta}
+            />
+          </div>
+        </>
+      ) : null}
+
+      {hasExplanationsApi ? (
+        <div
+          className="pipeline-section"
+          id="explanations"
+          ref={explanationsRef}
+        >
+          <h2 className="pipeline-section-heading">Explanations (SHAP)</h2>
+          <ExplanationsView client={client} />
+        </div>
+      ) : null}
     </div>
   );
 }

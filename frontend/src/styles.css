@@ -1192,11 +1192,26 @@ tbody tr:hover { background: #fbfcf8; }
   opacity: 0.5;
 }
 
-.experiments-subnav {
+.pipeline-stage {
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 18px;
+  flex-direction: column;
+  gap: 28px;
+}
+
+.pipeline-section {
+  padding-top: 24px;
+  border-top: 1px solid var(--border-subtle, #dde4e6);
+}
+
+.pipeline-section-heading {
+  margin: 0 0 16px;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: var(--ink-950);
+}
+
+.pipeline-section .disclaimer {
+  display: none;
 }
 
 .loading-orbit {
